@@ -15,7 +15,7 @@ class FolderRules(AppTestCase):
         self.folder = folder
 
     def rules(self, app, action="Deny"):
-        self.select(app, self.folder)
+        self.check(app, self.folder)
         app.read_action.set(action)
         return app.proposed_changes()
 
@@ -86,8 +86,8 @@ class SensitiveFiles(AppTestCase):
         folder = self.project / "Reports (x86)"
         folder.mkdir()
         app = self.open_app()
-        self.select(app, folder)
-        app.type_scope.set("Selected drives and folders")
+        self.check(app, folder)
+        app.type_scope.set("Checked drives and folders")
         app.custom_extensions.set("png")
         app.type_preset("Deny", "Unchanged")
 
@@ -141,12 +141,9 @@ class ConflictWarnings(AppTestCase):
 
         self.assertEqual(app.new_warnings(app.data), [])
 
-        notes = [
-            app.rules.item(item, "values")[2]
-            for item in app.rules.get_children()
-        ]
-        self.assertEqual(notes[0], "")
-        self.assertIn("Read(/**)", notes[1])
+        notes = {row.rule: row.note for row in app.rules.visible_rows()}
+        self.assertEqual(notes["Read(/**)"], "")
+        self.assertIn("Read(/**)", notes["Read(/a)"])
 
     def test_unreadable_other_settings_are_reported(self):
         path = self.write_settings(self.home, {})

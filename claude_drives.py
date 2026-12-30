@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
 from claude_permissions import PermissionManager, is_link
-from claude_rules import check_literal
+from claude_rules import absolute_location
 
 
 DRIVE_TYPES = {
@@ -25,7 +25,6 @@ class SystemPermissionManager(PermissionManager):
 
     def __init__(self):
         self.global_mode = True
-        self.drive_items = set()
 
         super().__init__()
 
@@ -53,21 +52,6 @@ class SystemPermissionManager(PermissionManager):
             command=self.refresh
         ).pack(side="left")
 
-        ttk.Label(
-            toolbar,
-            textvariable=self.location
-        ).pack(
-            side="left",
-            padx=15,
-            fill="x",
-            expand=True
-        )
-
-        ttk.Label(
-            toolbar,
-            text="Configuration scope"
-        ).pack(side="left")
-
         self.scope = tk.StringVar(value="Global")
 
         self.scope_box = ttk.Combobox(
@@ -78,7 +62,24 @@ class SystemPermissionManager(PermissionManager):
             width=12
         )
 
-        self.scope_box.pack(side="left", padx=8)
+        # The location is packed last, so a long path is cut off instead of
+        # pushing the scope out of the window.
+        self.scope_box.pack(side="right", padx=8)
+
+        ttk.Label(
+            toolbar,
+            text="Configuration scope"
+        ).pack(side="right")
+
+        ttk.Label(
+            toolbar,
+            textvariable=self.location
+        ).pack(
+            side="left",
+            padx=15,
+            fill="x",
+            expand=True
+        )
 
         self.scope_box.bind(
             "<<ComboboxSelected>>",
@@ -136,27 +137,19 @@ class SystemPermissionManager(PermissionManager):
             "This PC  •  Global user permissions"
         )
 
-        self.tree.delete(*self.tree.get_children())
-        self.paths.clear()
-        self.drive_items.clear()
+        self.reset_tree()
 
         root = self.tree.insert(
             "",
-            "end",
+            0,
             text="This PC",
             open=True
         )
 
         for drive in self.available_drives():
-            item = self.tree.insert(
-                root,
-                "end",
-                text=self.drive_label(drive),
-                tags=("drive",)
+            item = self.insert_path(
+                root, drive, self.drive_label(drive), tags=("drive",)
             )
-
-            self.paths[item] = drive
-            self.drive_items.add(item)
 
             # Lazy loading prevents scanning entire drives.
             self.tree.insert(
@@ -201,20 +194,7 @@ class SystemPermissionManager(PermissionManager):
 
         self.location.set(str(self.project))
 
-        self.tree.delete(*self.tree.get_children())
-        self.paths.clear()
-        self.drive_items.clear()
-
-        root = self.tree.insert(
-            "",
-            "end",
-            text=self.project.name or str(self.project),
-            open=True
-        )
-
-        self.paths[root] = self.project
-
-        self.populate_folder(root)
+        self.show_project()
         self.reload_settings()
         self.tabs.select(0)
 
@@ -238,18 +218,7 @@ class SystemPermissionManager(PermissionManager):
             self.load_system()
             return
 
-        self.tree.delete(*self.tree.get_children())
-        self.paths.clear()
-
-        root = self.tree.insert(
-            "",
-            "end",
-            text=self.project.name or str(self.project),
-            open=True
-        )
-
-        self.paths[root] = self.project
-        self.populate_folder(root)
+        self.show_project()
         self.reload_settings()
 
     def expand_folder(self, event):
@@ -285,20 +254,9 @@ class SystemPermissionManager(PermissionManager):
         if not self.global_mode:
             return super().location_for(path)
 
-        if os.name == "nt":
-            drive = path.drive
-
-            if len(drive) != 2 or drive[1] != ":":
-                raise ValueError(
-                    "Only drive-letter paths are supported."
-                )
-
-            root = f"//{drive[0].lower()}"
-        else:
-            root = "/"
-
-        if path == Path(path.anchor):
-            return root
+        # Drives and added paths may be disconnected, so do not inspect them.
+        if path == Path(path.anchor) or path in self.manual:
+            return absolute_location(path)
 
         if is_link(path):
             raise ValueError(f"Linked paths are unsupported: {path}")
@@ -306,7 +264,21 @@ class SystemPermissionManager(PermissionManager):
         if not path.exists():
             raise ValueError(f"Path no longer exists: {path}")
 
-        return f"{root}/{check_literal('/'.join(path.parts[1:]))}"
+        return absolute_location(path)
+
+    def group_title(self, group):
+        """Add the kind of drive, or that it is not connected."""
+
+        if os.name != "nt" or not group.endswith(":\\"):
+            return group
+
+        drive = Path(group)
+
+        if drive not in self.available_drives():
+            return f"{group}   Not connected"
+
+        kind = ctypes.windll.kernel32.GetDriveTypeW(group)
+        return f"{group}   {DRIVE_TYPES.get(kind, 'Drive')}"
 
     def apply_rules(self):
         """Warn before applying drive-wide permissions."""
@@ -327,7 +299,7 @@ class SystemPermissionManager(PermissionManager):
 
             approved = messagebox.askyesno(
                 "Confirm drive-wide permissions",
-                f"You selected the following drives:\n\n"
+                f"You checked the following drives:\n\n"
                 f"{names}\n\n"
                 f"Scope: {recursive}\n"
                 f"Read: {self.read_action.get()}\n"
@@ -359,24 +331,3 @@ class SystemPermissionManager(PermissionManager):
             f"{scope}\n"
             f"{self.summary.get()}"
         )
-
-    def update_preview(self):
-        super().update_preview()
-
-        selected = self.selected_paths()
-
-        if not selected:
-            return
-
-        if len(selected) == 1:
-            self.selection_text.set(str(selected[0]))
-        else:
-            drives = sum(
-                path == Path(path.anchor)
-                for path in selected
-            )
-
-            self.selection_text.set(
-                f"{len(selected)} items selected"
-                f"  •  {drives} complete drives"
-            )
