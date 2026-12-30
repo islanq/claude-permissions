@@ -11,6 +11,12 @@ from tkinter import scrolledtext, ttk
 
 THEMES = ("System", "Light", "Dark")
 
+# How the rules list shows each permission: whole rows or a small marker.
+RULE_COLORS = ("Rows", "Markers")
+
+# Allowed values for each saved preference. The first is the default.
+PREFERENCES = {"theme": THEMES, "rule_colors": RULE_COLORS}
+
 LIGHT = {
     "dark": False,
     "window": "#F0F0F0",
@@ -54,6 +60,7 @@ TAG_COLORS = {
     "warning": "ask",
     "added": "allow",
     "drive": "accent",
+    "group": "accent",
 }
 
 
@@ -78,20 +85,29 @@ def preference_path():
     return Path.home() / ".claude" / "permission-manager.json"
 
 
-def load_preference():
+def load_preferences():
+    """Return every preference, using defaults for missing or bad values."""
+
     try:
         saved = json.loads(preference_path().read_text(encoding="utf-8"))
-        theme = saved["theme"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return "System"
+    except (OSError, ValueError):
+        saved = {}
 
-    return theme if theme in THEMES else "System"
+    if not isinstance(saved, dict):
+        saved = {}
+
+    return {
+        name: saved.get(name) if saved.get(name) in allowed else allowed[0]
+        for name, allowed in PREFERENCES.items()
+    }
 
 
-def save_preference(theme):
+def save_preference(name, value):
     path = preference_path()
+    preferences = {**load_preferences(), name: value}
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"theme": theme}) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(preferences) + "\n", encoding="utf-8")
 
 
 def system_is_dark():
@@ -134,7 +150,53 @@ def apply_theme(root, palette):
     style.configure("Muted.TLabel", foreground=palette["muted"])
     style.configure("Accent.TLabel", foreground=palette["accent"])
 
+    for action in ("deny", "ask", "allow"):
+        style.configure(
+            f"{action.title()}.TLabel", foreground=palette[action]
+        )
+
     style_widgets(root, palette)
+
+
+def checkbox_images(root, palette):
+    """Draw the tree's checkboxes as {checked: image}."""
+
+    size = 15
+    tick = [(3, 7), (4, 8), (5, 9), (6, 10), (7, 9), (8, 8), (9, 7),
+            (10, 6), (11, 5)]
+    images = {}
+
+    for checked in (False, True):
+        # The extra width separates the box from the label.
+        image = tk.PhotoImage(master=root, width=size + 5, height=size)
+        edge = palette["selected_text" if checked else "muted"]
+        fill = palette["selected"] if checked else palette["field"]
+
+        image.put(edge, to=(0, 0, size, size))
+        image.put(fill, to=(1, 1, size - 1, size - 1))
+
+        if checked:
+            for x, y in tick:
+                image.put(
+                    palette["selected_text"], to=(x, y - 1, x + 1, y + 1)
+                )
+
+        images[checked] = image
+
+    return images
+
+
+def marker_images(root, palette):
+    """Draw a small coloured square for each permission."""
+
+    images = {}
+
+    for action in ("deny", "ask", "allow"):
+        # The extra width separates the marker from the label.
+        images[action] = tk.PhotoImage(master=root, width=16, height=12)
+        images[action].put(palette[action], to=(0, 1, 10, 11))
+
+    return images
 
 
 def _style_clam(style, palette):

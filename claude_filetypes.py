@@ -111,12 +111,6 @@ class FileTypePermissionManager(SystemPermissionManager):
             self.update_type_preview
         )
 
-        self.tree.bind(
-            "<<TreeviewSelect>>",
-            self.update_type_preview,
-            add="+"
-        )
-
         self.tabs.bind(
             "<<NotebookTabChanged>>",
             self.update_type_preview,
@@ -278,7 +272,7 @@ class FileTypePermissionManager(SystemPermissionManager):
             self.type_scope,
             (
                 "Entire configuration scope",
-                "Selected drives and folders"
+                "Checked drives and folders"
             )
         )
 
@@ -467,15 +461,15 @@ class FileTypePermissionManager(SystemPermissionManager):
 
         if not paths:
             raise ValueError(
-                "Select drives or folders in File explorer first."
+                "Check drives or folders in File explorer first."
             )
 
         prefixes = set()
 
         for path in paths:
-            if not path.is_dir():
+            if not self.is_folder(path):
                 raise ValueError(
-                    f"Select directories or drives only: {path}"
+                    f"Check folders or drives only: {path}"
                 )
 
             base = self.location_for(path) + "/"
@@ -511,6 +505,10 @@ class FileTypePermissionManager(SystemPermissionManager):
                         ))
 
         return sorted(changes)
+
+    def update_preview(self):
+        super().update_preview()
+        self.update_type_preview()
 
     def update_type_preview(self, *args):
         if not hasattr(self, "type_preview"):

@@ -14,11 +14,16 @@ import claude_theme
 from claude_rules import (
     RULE_TYPES,
     Source,
+    absolute_location,
     apply_changes,
     check_literal,
+    describe_rule,
     find_conflicts,
+    folder_access,
+    parse_manual_path,
 )
 from claude_theme import ScrolledText
+from claude_views import FolderSummary, ManualEntryDialog, RuleRow, RulesView
 
 
 ACTIONS = ("Unchanged", "Default", "Allow", "Ask", "Deny")
@@ -33,6 +38,20 @@ SETTINGS = {
 
 HELP_TEXT = """
 CLAUDE CODE PERMISSIONS
+
+USING THE EXPLORER
+
+Select a row
+    Shows which rules decide access to that item.
+
+Check a row
+    Includes it when you apply permissions. Space
+    checks or unchecks the selected rows.
+
+Add path...
+    Adds a drive, folder or file that is not connected
+    or not listed. Entries last until you close the
+    app; rules you save from them are permanent.
 
 DEFAULT BEHAVIOR
 
@@ -182,13 +201,20 @@ class PermissionManager(tk.Tk):
 
         self.title("Claude Permission Manager")
         self.geometry("1100x720")
-        self.minsize(850, 580)
+        self.minsize(1040, 740)
 
         self.project = None
         self.settings_path = None
         self.original_bytes = None
         self.data = {}
         self.paths = {}
+
+        # Tree rows whose checkbox is on.
+        self.checked = set()
+
+        # Typed paths, as {path: is_folder}. They may not exist right now.
+        self.manual = {}
+        self.manual_root = None
 
         self.location = tk.StringVar(
             value="Select a project directory to begin."
@@ -200,7 +226,9 @@ class PermissionManager(tk.Tk):
         self.status = tk.StringVar(value="Ready")
         self.selection_text = tk.StringVar(value="Nothing selected")
 
-        self.theme = tk.StringVar(value=claude_theme.load_preference())
+        preferences = claude_theme.load_preferences()
+        self.theme = tk.StringVar(value=preferences["theme"])
+        self.rule_colors = tk.StringVar(value=preferences["rule_colors"])
 
         self.create_menu()
         self.create_layout()
@@ -209,15 +237,34 @@ class PermissionManager(tk.Tk):
     def set_theme(self, theme):
         self.theme.set(theme)
         self.apply_theme()
+        self.remember("theme", theme)
 
+    def set_rule_colors(self, choice):
+        self.rule_colors.set(choice)
+        self.apply_rule_colors()
+        self.remember("rule_colors", choice)
+
+    def remember(self, name, value):
         try:
-            claude_theme.save_preference(theme)
+            claude_theme.save_preference(name, value)
         except OSError as error:
-            self.status.set(f"Could not remember the theme: {error}")
+            self.status.set(f"Could not remember this choice: {error}")
+
+    def apply_rule_colors(self):
+        self.rules.set_markers(
+            claude_theme.marker_images(self, self.palette)
+            if self.rule_colors.get() == "Markers" else None
+        )
 
     def apply_theme(self):
         self.palette = claude_theme.palette_for(self.theme.get())
         claude_theme.apply_theme(self, self.palette)
+        self.check_images = claude_theme.checkbox_images(self, self.palette)
+
+        for item in self.paths:
+            self.show_checkbox(item)
+
+        self.apply_rule_colors()
 
     def create_menu(self):
         # The native Windows menu bar cannot be dark, so use buttons.
@@ -260,7 +307,21 @@ class PermissionManager(tk.Tk):
                 command=lambda choice=theme: self.set_theme(choice)
             )
 
+        view.add_separator()
+
+        for label, choice in (
+            ("Color whole rule rows", "Rows"),
+            ("Color rule markers only", "Markers")
+        ):
+            view.add_radiobutton(
+                label=label,
+                variable=self.rule_colors,
+                value=choice,
+                command=lambda choice=choice: self.set_rule_colors(choice)
+            )
+
         self.bind("<Control-o>", lambda event: self.open_project())
+        self.bind("<Control-f>", lambda event: self.search_rules())
         self.bind("<F5>", lambda event: self.reload_settings())
 
     @staticmethod
@@ -375,9 +436,38 @@ class PermissionManager(tk.Tk):
 
         ttk.Label(
             left,
-            text="Project files",
+            text="Files and folders",
             style="Heading.TLabel"
-        ).pack(anchor="w", pady=(0, 8))
+        ).pack(anchor="w")
+
+        ttk.Label(
+            left,
+            text="Select a row to see its permissions. Check rows to change.",
+            style="Muted.TLabel"
+        ).pack(anchor="w", pady=(2, 8))
+
+        controls = ttk.Frame(left)
+        controls.pack(side="bottom", fill="x", pady=(8, 0))
+
+        ttk.Button(
+            controls,
+            text="Add path...",
+            command=self.open_manual_dialog
+        ).pack(side="left")
+
+        self.remove_manual_button = ttk.Button(
+            controls,
+            text="Remove added path",
+            command=self.remove_manual_path,
+            state="disabled"
+        )
+        self.remove_manual_button.pack(side="left", padx=5)
+
+        ttk.Button(
+            controls,
+            text="Uncheck all",
+            command=self.clear_checked
+        ).pack(side="right")
 
         tree_frame = ttk.Frame(left)
         tree_frame.pack(fill="both", expand=True)
@@ -399,39 +489,57 @@ class PermissionManager(tk.Tk):
         self.tree.pack(fill="both", expand=True)
 
         self.tree.bind("<<TreeviewOpen>>", self.expand_folder)
-        self.tree.bind(
-            "<<TreeviewSelect>>",
-            lambda event: self.update_preview()
+        self.tree.bind("<<TreeviewSelect>>", self.update_folder_summary)
+        self.tree.bind("<Button-1>", self.click_tree)
+        self.tree.bind("<space>", self.toggle_highlighted)
+
+        # Packed first so a small window never hides it.
+        self.apply_button = ttk.Button(
+            right,
+            text="Review and apply permissions",
+            command=self.apply_rules
+        )
+        self.apply_button.pack(side="bottom", fill="x", pady=(12, 0))
+
+        self.folder_summary = FolderSummary(right, self.show_related_rules)
+        self.folder_summary.pack(fill="x")
+
+        ttk.Frame(right, height=1, style="Line.TFrame").pack(
+            fill="x", pady=12
         )
 
         ttk.Label(
-            left,
-            text="Ctrl or Shift to select multiple items."
-        ).pack(anchor="w", pady=8)
-
-        ttk.Label(
             right,
-            text="Configure permissions",
+            text="Change permissions",
             style="Heading.TLabel"
         ).pack(anchor="w")
 
         ttk.Label(
             right,
             textvariable=self.selection_text,
-            wraplength=340
-        ).pack(anchor="w", pady=12)
+            wraplength=430
+        ).pack(anchor="w", pady=(4, 0))
 
-        for title, variable in (
+        choices = ttk.Frame(right)
+        choices.pack(fill="x")
+        choices.columnconfigure((0, 1), weight=1, uniform="choice")
+
+        for column, (title, variable) in enumerate((
             ("Read / Search", self.read_action),
             ("Edit / Create / Write", self.edit_action)
-        ):
-            ttk.Label(right, text=title).pack(
-                anchor="w",
-                pady=(8, 3)
+        )):
+            field = ttk.Frame(choices)
+            field.grid(
+                row=0,
+                column=column,
+                sticky="ew",
+                padx=(0, 6) if column == 0 else (6, 0)
             )
 
+            ttk.Label(field, text=title).pack(anchor="w", pady=(8, 3))
+
             box = ttk.Combobox(
-                right,
+                field,
                 textvariable=variable,
                 values=ACTIONS,
                 state="readonly"
@@ -447,14 +555,14 @@ class PermissionManager(tk.Tk):
             text="Include subfolders and future files",
             variable=self.recursive,
             command=self.update_preview
-        ).pack(anchor="w", pady=15)
+        ).pack(anchor="w", pady=10)
 
-        presets = ttk.LabelFrame(
+        self.presets = ttk.LabelFrame(
             right,
             text="Quick presets",
             padding=8
         )
-        presets.pack(fill="x", pady=(0, 12))
+        self.presets.pack(fill="x", pady=(0, 12))
 
         for name, read, edit in (
             ("Block all", "Deny", "Deny"),
@@ -463,7 +571,7 @@ class PermissionManager(tk.Tk):
             ("Reset", "Default", "Default")
         ):
             ttk.Button(
-                presets,
+                self.presets,
                 text=name,
                 command=lambda r=read, e=edit: self.preset(r, e)
             ).pack(side="left", expand=True, fill="x", padx=2)
@@ -477,17 +585,10 @@ class PermissionManager(tk.Tk):
         self.preview = ScrolledText(
             right,
             font=("Consolas", 10),
-            height=9,
+            height=5,
             wrap="word",
             state="disabled"
         )
-
-        self.apply_button = ttk.Button(
-            right,
-            text="Review and apply permissions",
-            command=self.apply_rules
-        )
-        self.apply_button.pack(side="bottom", fill="x", pady=(12, 0))
         self.preview.pack(fill="both", expand=True)
 
     def create_overview(self):
@@ -501,33 +602,19 @@ class PermissionManager(tk.Tk):
             wraplength=900
         ).pack(anchor="w", pady=10)
 
-        frame = ttk.Frame(self.overview)
-        frame.pack(fill="both", expand=True)
-
-        self.rules = ttk.Treeview(
-            frame,
-            columns=("action", "rule", "note"),
-            show="headings",
-            selectmode="extended"
-        )
-
-        self.rules.heading("action", text="Permission")
-        self.rules.heading("rule", text="Tool / Path pattern")
-
-        self.rules.heading("note", text="No effect because of")
-
-        self.rules.column("action", width=110, stretch=False)
-        self.rules.column("rule", width=420)
-        self.rules.column("note", width=380)
-
-        scroll = ttk.Scrollbar(frame, command=self.rules.yview)
-        self.rules.configure(yscrollcommand=scroll.set)
-
-        scroll.pack(side="right", fill="y")
-        self.rules.pack(fill="both", expand=True)
+        # Packed from the bottom up so the list gives way first.
+        ttk.Label(
+            self.overview,
+            text=(
+                "Shows explicit rules in this file only. Overrides are "
+                "checked against your user and project settings, but not "
+                "managed or session rules."
+            ),
+            style="Muted.TLabel"
+        ).pack(side="bottom", anchor="w")
 
         buttons = ttk.Frame(self.overview)
-        buttons.pack(fill="x", pady=10)
+        buttons.pack(side="bottom", fill="x", pady=10)
 
         ttk.Button(
             buttons,
@@ -541,14 +628,8 @@ class PermissionManager(tk.Tk):
             command=self.view_json
         ).pack(side="right")
 
-        ttk.Label(
-            self.overview,
-            text=(
-                "Shows explicit rules in this file only. Overrides are "
-                "checked against your user and project settings, but not "
-                "managed or session rules."
-            )
-        ).pack(anchor="w")
+        self.rules = RulesView(self.overview, self.group_title)
+        self.rules.pack(fill="both", expand=True)
 
     def open_project(self):
         folder = filedialog.askdirectory(
@@ -561,20 +642,179 @@ class PermissionManager(tk.Tk):
         self.project = Path(folder).resolve()
         self.location.set(str(self.project))
 
-        self.tree.delete(*self.tree.get_children())
-        self.paths.clear()
-
-        root = self.tree.insert(
-            "",
-            "end",
-            text=self.project.name or str(self.project),
-            open=True
-        )
-
-        self.paths[root] = self.project
-        self.populate_folder(root)
+        self.show_project()
         self.reload_settings()
         self.tabs.select(0)
+
+    def reset_tree(self):
+        """Empty the tree, keeping added paths but not their checks."""
+
+        self.tree.delete(*self.tree.get_children())
+        self.paths.clear()
+        self.checked.clear()
+        self.manual_root = None
+
+        for path in self.manual:
+            self.insert_manual(path)
+
+    def show_project(self):
+        self.reset_tree()
+
+        root = self.insert_path(
+            "",
+            self.project,
+            self.project.name or str(self.project),
+            index=0,
+            open=True
+        )
+        self.populate_folder(root)
+
+    def insert_path(self, parent, path, label, index="end", **options):
+        item = self.tree.insert(parent, index, text=label, **options)
+        self.paths[item] = path
+        self.show_checkbox(item)
+        return item
+
+    def show_checkbox(self, item):
+        self.tree.item(item, image=self.check_images[item in self.checked])
+
+    def set_checked(self, item, checked):
+        if checked:
+            self.checked.add(item)
+        else:
+            self.checked.discard(item)
+
+        self.show_checkbox(item)
+        self.update_preview()
+
+    def click_tree(self, event):
+        item = self.tree.identify_row(event.y)
+        element = self.tree.identify_element(event.x, event.y)
+
+        if item not in self.paths or "image" not in element:
+            return None
+
+        self.tree.focus_set()
+        self.tree.focus(item)
+        self.tree.selection_set(item)
+        self.set_checked(item, item not in self.checked)
+
+        return "break"
+
+    def toggle_highlighted(self, event=None):
+        """Check the highlighted rows, or uncheck them if all are checked."""
+
+        items = [i for i in self.tree.selection() if i in self.paths]
+        checked = not all(item in self.checked for item in items)
+
+        for item in items:
+            self.set_checked(item, checked)
+
+        return "break"
+
+    def clear_checked(self):
+        for item in list(self.checked):
+            self.set_checked(item, False)
+
+    def open_manual_dialog(self):
+        dialog = ManualEntryDialog(self, self.add_manual_path)
+        claude_theme.style_widgets(dialog, self.palette)
+
+    def add_manual_path(self, text, folder=True):
+        """Add a typed path to the tree and check it."""
+
+        path = Path(parse_manual_path(text))
+        known = path in self.manual
+        self.manual[path] = folder
+
+        if known:
+            item = next(
+                item for item in self.tree.get_children(self.manual_root)
+                if self.paths[item] == path
+            )
+        else:
+            item = self.insert_manual(path)
+
+        self.set_checked(item, True)
+        self.tree.see(item)
+        self.tree.focus(item)
+        self.tree.selection_set(item)
+
+    def insert_manual(self, path):
+        if self.manual_root is None:
+            self.manual_root = self.tree.insert(
+                "", "end", text="Added paths", open=True
+            )
+
+        return self.insert_path(self.manual_root, path, str(path))
+
+    def is_manual_item(self, item):
+        return (
+            item in self.paths
+            and self.tree.parent(item) == self.manual_root
+        )
+
+    def remove_manual_path(self):
+        item = self.tree.focus()
+
+        if not self.is_manual_item(item):
+            return
+
+        del self.manual[self.paths.pop(item)]
+        self.checked.discard(item)
+        self.tree.delete(item)
+
+        if not self.manual:
+            self.tree.delete(self.manual_root)
+            self.manual_root = None
+
+        self.update_folder_summary()
+        self.update_preview()
+
+    def is_folder(self, path):
+        # A disconnected drive cannot be inspected, but is still a folder.
+        if path == Path(path.anchor):
+            return True
+
+        return self.manual[path] if path in self.manual else path.is_dir()
+
+    def update_folder_summary(self, event=None):
+        item = self.tree.focus()
+        path = self.paths.get(item)
+
+        self.remove_manual_button.state(
+            ["!disabled" if self.is_manual_item(item) else "disabled"]
+        )
+
+        if path is None or self.settings_path is None:
+            self.folder_summary.clear()
+            return
+
+        sources, problems = self.load_sources(self.data)
+
+        access = folder_access(
+            sources,
+            Path.home(),
+            None if self.global_mode else self.project,
+            path,
+            self.is_folder(path)
+        )
+
+        self.folder_summary.show(
+            path,
+            access,
+            Path.home(),
+            self.active_label(),
+            problems
+        )
+
+    def show_related_rules(self, path, rules):
+        self.rules.show_only(rules, str(path))
+        self.tabs.select(1)
+
+    def search_rules(self):
+        self.tabs.select(1)
+        self.rules.focus_search()
 
     def populate_folder(self, parent):
         directory = self.paths[parent]
@@ -593,16 +833,8 @@ class PermissionManager(tk.Tk):
 
                 if linked:
                     label += "  [Link]"
-                elif is_folder:
-                    label = "[+] " + label
 
-                item = self.tree.insert(
-                    parent,
-                    "end",
-                    text=label
-                )
-
-                self.paths[item] = path
+                item = self.insert_path(parent, path, label)
 
                 if is_folder and not linked:
                     self.tree.insert(item, "end", text="Loading...")
@@ -650,6 +882,7 @@ class PermissionManager(tk.Tk):
             self.status.set("Settings unavailable. Saving disabled.")
 
         self.refresh_overview()
+        self.update_folder_summary()
         self.update_preview()
 
     def validate_destination(self, path):
@@ -659,8 +892,11 @@ class PermissionManager(tk.Tk):
                     "Linked settings destinations are not supported."
                 )
 
-    def find_conflicts(self, data):
-        """Find overridden rules as if data were saved to the open file."""
+    def load_sources(self, data):
+        """Load every settings file, using data for the open one.
+
+        Returns the sources and a message for each unreadable file.
+        """
 
         user_folder = Path.home() / ".claude"
         files = [("User", user_folder / "settings.json", user_folder)]
@@ -695,6 +931,21 @@ class PermissionManager(tk.Tk):
                     f"Could not check {label} settings: {error}"
                 )
 
+        return sources, problems
+
+    def active_label(self):
+        """Name the open settings file as load_sources labels it."""
+
+        if self.settings_path == Path.home() / ".claude" / "settings.json":
+            return "User"
+
+        return self.config.get()
+
+    def find_conflicts(self, data):
+        """Find overridden rules as if data were saved to the open file."""
+
+        sources, problems = self.load_sources(data)
+
         conflicts = find_conflicts(
             sources,
             home=Path.home(),
@@ -724,22 +975,15 @@ class PermissionManager(tk.Tk):
         ] + problems
 
     def refresh_overview(self):
-        self.rules.delete(*self.rules.get_children())
-
         if self.settings_path is None:
+            self.rules.set_rows([])
             self.summary.set("No valid settings loaded.")
             return
 
         permissions = self.data.get("permissions", {})
-        counts = []
-
-        label = next(
-            (
-                label for label, name in SETTINGS.items()
-                if not self.global_mode and name == self.settings_path.name
-            ),
-            "User"
-        )
+        label = self.active_label()
+        home = Path.home()
+        base = home / ".claude" if label == "User" else self.project
 
         notes = {
             (conflict.action, conflict.rule): (
@@ -750,29 +994,33 @@ class PermissionManager(tk.Tk):
             if conflict.label == label
         }
 
-        for action in RULE_TYPES:
-            values = permissions.get(action, [])
-            counts.append(f"{action.title()}: {len(values)}")
+        rows = [
+            RuleRow(
+                action,
+                rule,
+                notes.get((action, rule), ""),
+                *describe_rule(rule, base, home)
+            )
+            for action in RULE_TYPES
+            for rule in permissions.get(action, [])
+        ]
+        self.rules.set_rows(rows)
 
-            for rule in values:
-                self.rules.insert(
-                    "",
-                    "end",
-                    values=(
-                        action.title(),
-                        rule,
-                        notes.get((action, rule), "")
-                    ),
-                    tags=(action,)
-                )
+        counts = [
+            f"{action.title()}: {len(permissions.get(action, []))}"
+            for action in RULE_TYPES
+        ]
 
         mode = permissions.get("defaultMode", "Inherited / default")
 
         self.summary.set(
-            f"{self.settings_path}\n\n"
+            f"{self.settings_path}\n"
             f"Configured mode: {mode}       "
             + "     |     ".join(counts)
         )
+
+    def group_title(self, group):
+        return group
 
     def preset(self, read, edit):
         self.read_action.set(read)
@@ -780,14 +1028,18 @@ class PermissionManager(tk.Tk):
         self.update_preview()
 
     def selected_paths(self):
-        return [
-            self.paths[item]
-            for item in self.tree.selection()
-            if item in self.paths
-        ]
+        """Return the checked paths in tree order, without duplicates."""
+
+        return list(dict.fromkeys(
+            path for item, path in self.paths.items()
+            if item in self.checked
+        ))
 
     def location_for(self, path):
         """Return the rule path for a file or folder, without wildcards."""
+
+        if path in self.manual:
+            return absolute_location(path)
 
         if is_link(path) or path.resolve(strict=True) != path:
             raise ValueError(f"Linked paths are unsupported: {path}")
@@ -799,7 +1051,7 @@ class PermissionManager(tk.Tk):
     def patterns_for(self, path):
         location = self.location_for(path)
 
-        if not path.is_dir():
+        if not self.is_folder(path):
             return [location]
 
         if self.recursive.get():
@@ -809,7 +1061,15 @@ class PermissionManager(tk.Tk):
         # so files directly inside the folder are listed one by one.
         patterns = []
 
-        for entry in sorted(path.iterdir()):
+        try:
+            entries = sorted(path.iterdir())
+        except OSError:
+            raise ValueError(
+                f"{path} is not available, so its files cannot be listed.\n"
+                "Include subfolders to cover the whole folder."
+            ) from None
+
+        for entry in entries:
             if is_link(entry):
                 raise ValueError(f"Linked paths are unsupported: {entry}")
 
@@ -828,7 +1088,9 @@ class PermissionManager(tk.Tk):
 
         for path in self.selected_paths():
             patterns = self.patterns_for(path)
-            direct_only = path.is_dir() and not self.recursive.get()
+            direct_only = (
+                self.is_folder(path) and not self.recursive.get()
+            )
 
             if direct_only and not patterns and any(
                 action not in ("Unchanged", "Default")
@@ -843,6 +1105,13 @@ class PermissionManager(tk.Tk):
                 if action == "Unchanged":
                     continue
 
+                # Earlier versions wrote drives that could not be opened
+                # as Read(//y), without a wildcard.
+                bare_drive = f"{tool}({self.location_for(path)})"
+
+                if path == Path(path.anchor) and self.has_rule(bare_drive):
+                    changes.append(("default", bare_drive))
+
                 changes.extend(
                     (action.lower(), f"{tool}({pattern})")
                     for pattern in patterns
@@ -856,12 +1125,21 @@ class PermissionManager(tk.Tk):
 
         return changes
 
+    def has_rule(self, rule):
+        permissions = self.data.get("permissions", {})
+        return any(rule in permissions.get(key, []) for key in RULE_TYPES)
+
     def update_preview(self):
         selected = self.selected_paths()
 
-        self.selection_text.set(
-            f"{len(selected)} item(s) selected"
-        )
+        if not selected:
+            self.selection_text.set("Nothing checked")
+        elif len(selected) == 1:
+            self.selection_text.set(f"Applies to {selected[0]}")
+        else:
+            self.selection_text.set(
+                f"Applies to {len(selected)} checked items"
+            )
 
         try:
             changes = self.proposed_changes()
@@ -872,7 +1150,7 @@ class PermissionManager(tk.Tk):
             )
 
             if not text:
-                text = "Select files or folders and choose permissions."
+                text = "Check files or folders, then choose permissions."
 
         except (ValueError, OSError) as error:
             text = str(error)
@@ -896,7 +1174,7 @@ class PermissionManager(tk.Tk):
             if not changes:
                 messagebox.showinfo(
                     "Nothing to apply",
-                    "Select items and choose a permission."
+                    "Check items and choose a permission."
                 )
                 return
 
@@ -909,26 +1187,23 @@ class PermissionManager(tk.Tk):
         if self.settings_path is None:
             return
 
-        selected = self.rules.selection()
+        selected = self.rules.selected_rows()
 
         if not selected:
             messagebox.showinfo(
                 "No selection",
-                "Select one or more rules to remove."
+                "Select one or more rules or drives to remove."
             )
             return
 
         updated = json.loads(json.dumps(self.data))
         permissions = updated["permissions"]
 
-        for item in selected:
-            action, rule, _ = self.rules.item(item, "values")
-            action = action.lower()
-
-            permissions[action] = [
+        for row in selected:
+            permissions[row.action] = [
                 existing
-                for existing in permissions[action]
-                if existing != rule
+                for existing in permissions[row.action]
+                if existing != row.rule
             ]
 
         self.confirm_save(updated)

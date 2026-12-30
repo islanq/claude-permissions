@@ -50,11 +50,24 @@ class AppTestCase(unittest.TestCase):
 
         return app
 
-    def select(self, app, path):
+    def highlight(self, app, path):
+        """Select a row, which shows its permissions."""
+
+        item = self.find_item(app, path)
+        app.tree.focus(item)
+        app.tree.selection_set(item)
+        app.update()
+
+    def check(self, app, path):
+        """Tick a row, which makes it a target for new rules."""
+
+        app.set_checked(self.find_item(app, path), True)
+
+    @staticmethod
+    def find_item(app, path):
         for item, candidate in app.paths.items():
             if candidate == path:
-                app.tree.selection_set(item)
-                return
+                return item
 
         raise AssertionError(f"{path} is not in the tree")
 

@@ -37,7 +37,10 @@ class Themes(AppTestCase):
         claude_theme.preference_path().parent.mkdir(parents=True)
         claude_theme.preference_path().write_text("[1", encoding="utf-8")
 
-        self.assertEqual(claude_theme.load_preference(), "System")
+        self.assertEqual(
+            claude_theme.load_preferences(),
+            {"theme": "System", "rule_colors": "Rows"}
+        )
 
     def test_windows_opened_in_dark_mode_are_dark(self):
         app = self.open_app()
@@ -48,6 +51,50 @@ class Themes(AppTestCase):
         self.assertEqual(
             str(window.cget("background")), app.palette["window"]
         )
+
+
+class RuleColors(AppTestCase):
+
+    def open_rules(self):
+        self.write_settings(self.home, {"deny": ["Read(//c/a/**)"]})
+        return self.open_app(project=False)
+
+    def appearance(self, app):
+        """Return the tags and whether there is a marker on the rule row."""
+
+        item = next(iter(app.rules.row_items))
+        options = app.rules.tree.item(item)
+        return tuple(options["tags"]), bool(options["image"])
+
+    def test_whole_rows_are_coloured_by_default(self):
+        self.assertEqual(
+            self.appearance(self.open_rules()), (("deny",), False)
+        )
+
+    def test_can_switch_to_markers_and_back(self):
+        app = self.open_rules()
+
+        app.set_rule_colors("Markers")
+        self.assertEqual(self.appearance(app), ((), True))
+
+        app.set_rule_colors("Rows")
+        self.assertEqual(self.appearance(app), (("deny",), False))
+
+    def test_choice_is_remembered_alongside_the_theme(self):
+        app = self.open_rules()
+        app.set_rule_colors("Markers")
+        app.set_theme("Dark")
+
+        reopened = self.open_app(project=False)
+        self.assertEqual(reopened.theme.get(), "Dark")
+        self.assertEqual(self.appearance(reopened), ((), True))
+
+    def test_markers_survive_a_theme_change(self):
+        app = self.open_rules()
+        app.set_rule_colors("Markers")
+        app.set_theme("Dark")
+
+        self.assertEqual(self.appearance(app), ((), True))
 
 
 class Layout(AppTestCase):
@@ -81,6 +128,29 @@ class Layout(AppTestCase):
                             widget.winfo_rooty() + widget.winfo_height(),
                             app.winfo_rooty() + app.winfo_height()
                         )
+
+
+class SmallestWindow(AppTestCase):
+
+    def test_scope_presets_and_preview_stay_visible(self):
+        app = self.open_app()
+        app.set_theme("Dark")
+        app.location.set("P:\\a long folder name" * 8)
+        app.geometry("{}x{}".format(*app.minsize()))
+        app.deiconify()
+        app.update()
+
+        for widget in (app.scope_box, app.presets):
+            with self.subTest(widget=str(widget)):
+                self.assertTrue(widget.winfo_ismapped())
+                self.assertGreaterEqual(
+                    widget.winfo_width(), widget.winfo_reqwidth()
+                )
+                self.assertGreaterEqual(
+                    widget.winfo_height(), widget.winfo_reqheight()
+                )
+
+        self.assertGreater(app.preview.winfo_height(), 30)
 
 
 class Launcher(AppTestCase):

@@ -6,6 +6,7 @@ import re
 
 from collections import namedtuple
 from fnmatch import fnmatchcase
+from pathlib import PurePosixPath, PureWindowsPath
 
 
 # Strongest first: Claude Code checks deny, then ask, then allow.
@@ -20,6 +21,21 @@ Source = namedtuple("Source", "label permissions base")
 Conflict = namedtuple(
     "Conflict", "label action rule by_label by_action by_rule"
 )
+
+# Native description of a rule: "C:\\" groups "C:\\Users\\", for example.
+Described = namedtuple("Described", "tool group path")
+
+Match = namedtuple("Match", "label action rule base")
+
+# "read" and "edit" hold the deciding Match for the whole path, or None.
+# "inside" lists rules that apply to only part of a folder, and "related"
+# lists every rule that affects the path.
+Access = namedtuple("Access", "read edit inside related")
+
+# Groups for rules that do not belong to one drive.
+ALL_DRIVES = "All drives"
+RELATIVE = "Current folder"
+OTHER = "Other tools"
 
 
 def check_literal(text):
@@ -172,3 +188,164 @@ def _segment_covers(strong, weak):
         return False
 
     return fnmatchcase(weak, strong)
+
+
+def _reaches_into(pattern, folder):
+    """Check whether pattern could match something inside a folder."""
+
+    if not folder or not pattern or pattern[0] == "**":
+        return True
+
+    return fnmatchcase(folder[0], pattern[0]) and _reaches_into(
+        pattern[1:], folder[1:]
+    )
+
+
+def folder_access(sources, home, cwd, path, is_folder):
+    """Summarize which rules decide access to a path."""
+
+    segments = _segments(path)
+
+    if os.name == "nt":
+        segments = [part.casefold() for part in segments]
+
+    # Asking about a folder means asking about everything in it.
+    target = segments + ["*"] if is_folder else segments
+
+    deciding = {"Read": None, "Edit": None}
+    inside = []
+    related = []
+
+    for action in RULE_TYPES:
+        for source in sources:
+            for rule in source.permissions.get(action, []):
+                parsed = _parse(rule, source.base, home, cwd)
+
+                if not parsed:
+                    continue
+
+                tool, pattern = parsed
+                match = Match(source.label, action, rule, source.base)
+
+                if _covers(pattern, target):
+                    related.append(match)
+                    deciding[tool] = deciding[tool] or match
+
+                    # A read denial also blocks editing.
+                    if tool == "Read" and action == "deny":
+                        deciding["Edit"] = deciding["Edit"] or match
+
+                elif is_folder and _reaches_into(pattern, segments):
+                    related.append(match)
+                    inside.append(match)
+
+    return Access(deciding["Read"], deciding["Edit"], inside, related)
+
+
+def absolute_location(path):
+    """Return the absolute rule path for a file, folder or drive."""
+
+    if isinstance(path, PureWindowsPath):
+        drive = path.drive
+
+        if len(drive) != 2 or drive[1] != ":":
+            raise ValueError("Only drive-letter paths are supported.")
+
+        root = f"//{drive[0].lower()}"
+    else:
+        root = "/"
+
+    relative = check_literal("/".join(path.parts[1:]))
+
+    return f"{root}/{relative}" if relative else root
+
+
+def parse_manual_path(text, windows=os.name == "nt"):
+    """Validate a typed path without needing it to exist."""
+
+    text = text.strip().strip('"').strip()
+
+    if windows:
+        match = re.fullmatch(r"([A-Za-z]):(?:[\\/](.*))?", text)
+
+        if not match:
+            raise ValueError(
+                "Enter a full path that starts with a drive letter, "
+                "such as Y:\\Photos."
+            )
+
+        letter, rest = match.groups()
+        rest = check_literal((rest or "").replace("\\", "/"))
+
+        if any(char in rest for char in '<>:"|'):
+            raise ValueError(f"Windows does not allow this path: {text}")
+
+        path = PureWindowsPath(f"{letter.upper()}:\\{rest}")
+    else:
+        if not text.startswith("/"):
+            raise ValueError(
+                "Enter a full path that starts with /, such as /mnt/usb."
+            )
+
+        path = PurePosixPath(check_literal(text))
+
+    if ".." in path.parts:
+        raise ValueError("Enter the path without '..'.")
+
+    return path
+
+
+def describe_rule(rule, base, home):
+    """Describe a rule with a path in the style of the operating system."""
+
+    match = re.fullmatch(r"([^()]+)(?:\((.*)\))?", rule, re.DOTALL)
+
+    if not match:
+        return Described("", OTHER, rule)
+
+    tool, pattern = match.groups()
+
+    if tool not in ("Read", "Edit"):
+        return Described(tool, OTHER, pattern or "Any use")
+
+    if pattern is None:
+        return Described(tool, ALL_DRIVES, "All files")
+
+    windows = isinstance(home, PureWindowsPath)
+    separator = "\\" if windows else "/"
+
+    if pattern.startswith("//"):
+        start, rest = [], pattern[2:]
+    elif pattern.startswith("~/"):
+        start, rest = _segments(home), pattern[2:]
+    elif pattern.startswith("/"):
+        start, rest = _segments(base), pattern[1:]
+    else:
+        return Described(
+            tool, RELATIVE, pattern.removeprefix("./").replace("/", separator)
+        )
+
+    parts = start + [part for part in rest.split("/") if part]
+
+    if not windows:
+        group = root = "/"
+    elif not parts or any(char in parts[0] for char in "*?["):
+        return Described(tool, ALL_DRIVES, separator.join(parts))
+    elif len(parts[0]) == 1:
+        group = root = f"{parts[0].upper()}:\\"
+        parts = parts[1:]
+    else:
+        group, root = f"//{parts[0]}", "\\\\"
+
+    # A folder and everything in it reads best as "C:\\Users\\".
+    whole_folder = bool(parts) and parts[-1] == "**"
+
+    if whole_folder:
+        parts = parts[:-1]
+
+    path = root + separator.join(parts)
+
+    if whole_folder and parts:
+        path += separator
+
+    return Described(tool, group, path)
