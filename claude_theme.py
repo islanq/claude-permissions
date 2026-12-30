@@ -1,0 +1,269 @@
+"""Light and dark appearance for the Tkinter interface."""
+
+import ctypes
+import json
+import os
+import tkinter as tk
+
+from pathlib import Path
+from tkinter import scrolledtext, ttk
+
+
+THEMES = ("System", "Light", "Dark")
+
+LIGHT = {
+    "dark": False,
+    "window": "#F0F0F0",
+    "field": "#FFFFFF",
+    "text": "#000000",
+    "muted": "#5B6472",
+    "accent": "#185ABD",
+    "border": "#C4C8CE",
+    "button": "#E3E5E8",
+    "hover": "#D5D9DE",
+    "selected": "#0A64C2",
+    "selected_text": "#FFFFFF",
+    "deny": "#B42318",
+    "ask": "#8A5700",
+    "allow": "#087443",
+}
+
+DARK = {
+    "dark": True,
+    "window": "#1F2227",
+    "field": "#17191D",
+    "text": "#E6E8EB",
+    "muted": "#A0A7B2",
+    "accent": "#7DB4FF",
+    "border": "#3D434C",
+    "button": "#2F343B",
+    "hover": "#3B424B",
+    "selected": "#2A5EA8",
+    "selected_text": "#FFFFFF",
+    "deny": "#FF8A80",
+    "ask": "#F2C14E",
+    "allow": "#6FD69B",
+}
+
+# Text and tree tags, mapped to the palette colour each one uses.
+TAG_COLORS = {
+    "deny": "deny",
+    "ask": "ask",
+    "allow": "allow",
+    "removed": "deny",
+    "warning": "ask",
+    "added": "allow",
+    "drive": "accent",
+}
+
+
+class ScrolledText(scrolledtext.ScrolledText):
+    """The standard widget with a scrollbar that follows the theme."""
+
+    def __init__(self, master=None, **options):
+        super().__init__(master, **options)
+
+        self.vbar.destroy()
+        self.vbar = ttk.Scrollbar(self.frame, command=self.yview)
+
+        # self.pack() places the frame, so call the Text's own methods to
+        # put the scrollbar first. It then stays visible when space is short.
+        tk.Pack.pack_forget(self)
+        self.vbar.pack(side="right", fill="y")
+        tk.Pack.pack_configure(self, side="left", fill="both", expand=True)
+        self.configure(yscrollcommand=self.vbar.set)
+
+
+def preference_path():
+    return Path.home() / ".claude" / "permission-manager.json"
+
+
+def load_preference():
+    try:
+        saved = json.loads(preference_path().read_text(encoding="utf-8"))
+        theme = saved["theme"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "System"
+
+    return theme if theme in THEMES else "System"
+
+
+def save_preference(theme):
+    path = preference_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"theme": theme}) + "\n", encoding="utf-8")
+
+
+def system_is_dark():
+    if os.name != "nt":
+        return False
+
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        ) as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+def palette_for(theme):
+    dark = system_is_dark() if theme == "System" else theme == "Dark"
+    return DARK if dark else LIGHT
+
+
+def apply_theme(root, palette):
+    """Style the whole application. Safe to call again to switch."""
+
+    style = ttk.Style(root)
+
+    # The native Windows theme ignores custom colours, so dark uses clam.
+    native = not palette["dark"] and "vista" in style.theme_names()
+    style.theme_use("vista" if native else "clam")
+
+    if not native:
+        _style_clam(style, palette)
+
+    style.configure("Treeview", rowheight=25)
+    style.configure("Title.TLabel", font=("Segoe UI", 16, "bold"))
+    style.configure("Heading.TLabel", font=("Segoe UI", 10, "bold"))
+    style.configure("Line.TFrame", background=palette["border"])
+    style.configure("Muted.TLabel", foreground=palette["muted"])
+    style.configure("Accent.TLabel", foreground=palette["accent"])
+
+    style_widgets(root, palette)
+
+
+def _style_clam(style, palette):
+    window, field, text = (
+        palette["window"], palette["field"], palette["text"]
+    )
+    border, button, hover = (
+        palette["border"], palette["button"], palette["hover"]
+    )
+    selected = [("selected", palette["selected"])]
+    selected_text = [("selected", palette["selected_text"])]
+
+    style.configure(
+        ".",
+        background=window,
+        foreground=text,
+        fieldbackground=field,
+        troughcolor=field,
+        bordercolor=border,
+        lightcolor=border,
+        darkcolor=border,
+        arrowcolor=text,
+        insertcolor=text,
+        focuscolor=palette["accent"],
+        selectbackground=palette["selected"],
+        selectforeground=palette["selected_text"]
+    )
+    style.map(".", foreground=[("disabled", palette["muted"])])
+
+    for name in ("TButton", "TMenubutton", "TScrollbar", "TCombobox"):
+        style.configure(name, background=button)
+        style.map(name, background=[("active", hover)])
+
+    style.configure("TButton", padding=4)
+    style.configure(
+        "TMenubutton", background=window, relief="flat", width=0
+    )
+
+    style.map(
+        "TCombobox",
+        background=[("active", hover)],
+        fieldbackground=[("readonly", field)],
+        foreground=[("readonly", text)],
+        selectbackground=[("readonly", field)],
+        selectforeground=[("readonly", text)]
+    )
+
+    style.configure(
+        "TCheckbutton", indicatorbackground=field, indicatorforeground=text
+    )
+    style.map(
+        "TCheckbutton",
+        background=[("active", window)],
+        indicatorbackground=selected,
+        indicatorforeground=selected_text
+    )
+
+    style.configure("Treeview", background=field, foreground=text)
+    style.map("Treeview", background=selected, foreground=selected_text)
+    style.configure("Treeview.Heading", background=button)
+    style.map("Treeview.Heading", background=[("active", hover)])
+
+    style.configure("TNotebook.Tab", background=button, padding=(6, 4))
+    style.map("TNotebook.Tab", background=[("selected", window)])
+
+
+def style_widgets(widget, palette):
+    """Colour the classic Tk widgets that ttk styles do not reach."""
+
+    if isinstance(widget, (tk.Tk, tk.Toplevel)):
+        widget.configure(background=palette["window"])
+        _style_title_bar(widget, palette["dark"])
+
+    elif isinstance(widget, tk.Text):
+        widget.configure(
+            background=palette["field"],
+            foreground=palette["text"],
+            insertbackground=palette["text"],
+            selectbackground=palette["selected"],
+            selectforeground=palette["selected_text"],
+            highlightthickness=0,
+            relief="flat"
+        )
+
+        # The frame around the text acts as its border.
+        widget.frame.configure(background=palette["border"], padx=1, pady=1)
+
+    elif isinstance(widget, tk.Canvas):
+        widget.configure(background=palette["window"])
+
+    elif isinstance(widget, tk.Menu):
+        widget.configure(
+            background=palette["field"],
+            foreground=palette["text"],
+            activebackground=palette["selected"],
+            activeforeground=palette["selected_text"],
+            selectcolor=palette["text"]
+        )
+
+    elif isinstance(widget, ttk.Combobox):
+        popup = widget.tk.call("ttk::combobox::PopdownWindow", widget)
+        widget.tk.call(
+            f"{popup}.f.l", "configure",
+            "-background", palette["field"],
+            "-foreground", palette["text"],
+            "-selectbackground", palette["selected"],
+            "-selectforeground", palette["selected_text"]
+        )
+
+    if isinstance(widget, (tk.Text, ttk.Treeview)):
+        for tag, color in TAG_COLORS.items():
+            widget.tag_configure(tag, foreground=palette[color])
+
+    for child in widget.winfo_children():
+        style_widgets(child, palette)
+
+
+def _style_title_bar(window, dark):
+    if os.name != "nt":
+        return
+
+    window.update_idletasks()
+
+    use_dark = ctypes.c_int(dark)
+    handle = ctypes.c_void_p(
+        ctypes.windll.user32.GetParent(window.winfo_id())
+    )
+
+    # 20 is DWMWA_USE_IMMERSIVE_DARK_MODE. Older Windows ignores it.
+    ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        handle, 20, ctypes.byref(use_dark), ctypes.sizeof(use_dark)
+    )

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -7,11 +8,23 @@ import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
-from tkinter.scrolledtext import ScrolledText
+
+import claude_theme
+
+from claude_rules import (
+    RULE_TYPES,
+    Source,
+    apply_changes,
+    check_literal,
+    find_conflicts,
+)
+from claude_theme import ScrolledText
 
 
 ACTIONS = ("Unchanged", "Default", "Allow", "Ask", "Deny")
-RULE_TYPES = ("deny", "ask", "allow")
+
+# Backups kept for each settings file.
+BACKUP_LIMIT = 10
 
 SETTINGS = {
     "Personal": "settings.local.json",
@@ -65,9 +78,11 @@ SCOPE
 Recursive
     Applies to all contents at every depth.
 
-Immediate children
-    Uses a single wildcard for the immediate level.
-    Directory matching can affect traversal.
+Without subfolders
+    Adds one rule for each file directly inside the
+    folder. Files created later are not covered.
+    A single wildcard is not used because it would
+    also match everything inside the subfolders.
 
 Individual files
     Applies to the selected file path.
@@ -81,6 +96,12 @@ Personal
 Shared
     .claude/settings.json
     Intended for project-wide settings.
+
+BACKUPS
+
+    The last 10 versions of each file are kept in
+    .claude/permission-manager-backups in your user
+    folder, outside the project.
 
 IMPORTANT
 
@@ -97,7 +118,64 @@ so project-relative paths resolve as expected.
 """
 
 
+def is_link(path):
+    return (
+        path.is_symlink()
+        or getattr(path, "is_junction", lambda: False)()
+    )
+
+
+def read_settings(path):
+    """Return a settings file as (raw bytes, validated data)."""
+
+    raw = path.read_bytes() if path.exists() else None
+    data = json.loads(raw.decode("utf-8-sig")) if raw is not None else {}
+
+    if not isinstance(data, dict):
+        raise ValueError("Settings must contain a JSON object.")
+
+    permissions = data.get("permissions", {})
+
+    if not isinstance(permissions, dict):
+        raise ValueError("Invalid permissions object.")
+
+    for key in RULE_TYPES:
+        values = permissions.get(key, [])
+
+        if not isinstance(values, list) or not all(
+            isinstance(value, str) for value in values
+        ):
+            raise ValueError(f"Invalid {key} rules.")
+
+    return raw, data
+
+
+def back_up(path):
+    """Copy settings outside the project and keep only recent copies."""
+
+    # The hash separates projects that share a folder name.
+    project = path.parent.parent
+    digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:10]
+
+    folder = (
+        Path.home()
+        / ".claude"
+        / "permission-manager-backups"
+        / f"{project.name or 'root'}-{digest}"
+    )
+    folder.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    shutil.copy2(path, folder / f"{path.name}.{timestamp}.bak")
+
+    for old in sorted(folder.glob("*.bak"))[:-BACKUP_LIMIT]:
+        old.unlink()
+
+
 class PermissionManager(tk.Tk):
+
+    # True when editing the user-level settings.
+    global_mode = False
 
     def __init__(self):
         super().__init__()
@@ -122,30 +200,31 @@ class PermissionManager(tk.Tk):
         self.status = tk.StringVar(value="Ready")
         self.selection_text = tk.StringVar(value="Nothing selected")
 
-        self.configure_style()
+        self.theme = tk.StringVar(value=claude_theme.load_preference())
+
         self.create_menu()
         self.create_layout()
+        self.apply_theme()
 
-    def configure_style(self):
-        style = ttk.Style(self)
+    def set_theme(self, theme):
+        self.theme.set(theme)
+        self.apply_theme()
 
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
+        try:
+            claude_theme.save_preference(theme)
+        except OSError as error:
+            self.status.set(f"Could not remember the theme: {error}")
 
-        style.configure("Treeview", rowheight=25)
-        style.configure(
-            "Title.TLabel",
-            font=("Segoe UI", 16, "bold")
-        )
-        style.configure(
-            "Heading.TLabel",
-            font=("Segoe UI", 10, "bold")
-        )
+    def apply_theme(self):
+        self.palette = claude_theme.palette_for(self.theme.get())
+        claude_theme.apply_theme(self, self.palette)
 
     def create_menu(self):
-        menu = tk.Menu(self)
+        # The native Windows menu bar cannot be dark, so use buttons.
+        bar = ttk.Frame(self, padding=(10, 4, 10, 0))
+        bar.pack(fill="x")
 
-        file_menu = tk.Menu(menu, tearoff=False)
+        file_menu = self.add_menu(bar, "File")
         file_menu.add_command(
             label="Open project...",
             command=self.open_project
@@ -156,9 +235,8 @@ class PermissionManager(tk.Tk):
         )
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.destroy)
-        menu.add_cascade(label="File", menu=file_menu)
 
-        permissions = tk.Menu(menu, tearoff=False)
+        permissions = self.add_menu(bar, "Permissions")
         permissions.add_command(
             label="Current permissions",
             command=lambda: self.tabs.select(1)
@@ -171,11 +249,28 @@ class PermissionManager(tk.Tk):
             label="View settings JSON",
             command=self.view_json
         )
-        menu.add_cascade(label="Permissions", menu=permissions)
 
-        self.configure(menu=menu)
+        view = self.add_menu(bar, "View")
+
+        for theme in claude_theme.THEMES:
+            view.add_radiobutton(
+                label="Match system" if theme == "System" else theme,
+                variable=self.theme,
+                value=theme,
+                command=lambda choice=theme: self.set_theme(choice)
+            )
+
         self.bind("<Control-o>", lambda event: self.open_project())
         self.bind("<F5>", lambda event: self.reload_settings())
+
+    @staticmethod
+    def add_menu(bar, label):
+        button = ttk.Menubutton(bar, text=label)
+        button.pack(side="left")
+
+        menu = tk.Menu(button, tearoff=False)
+        button.configure(menu=menu)
+        return menu
 
     def create_layout(self):
         header = ttk.Frame(self, padding=15)
@@ -189,38 +284,18 @@ class PermissionManager(tk.Tk):
 
         toolbar = ttk.Frame(header)
         toolbar.pack(fill="x", pady=(12, 0))
+        self.create_toolbar(toolbar)
 
-        ttk.Button(
-            toolbar,
-            text="Open project...",
-            command=self.open_project
-        ).pack(side="left")
-
-        ttk.Label(
-            toolbar,
-            textvariable=self.location
-        ).pack(side="left", padx=12, fill="x", expand=True)
-
-        ttk.Label(toolbar, text="Settings").pack(side="left")
-
-        config_box = ttk.Combobox(
-            toolbar,
-            textvariable=self.config,
-            values=tuple(SETTINGS),
-            state="readonly",
-            width=12
+        # Packed before the tabs so a small window never hides it.
+        self.status_bar = ttk.Label(
+            self,
+            textvariable=self.status,
+            padding=(15, 7)
         )
-        config_box.pack(side="left", padx=8)
-        config_box.bind(
-            "<<ComboboxSelected>>",
-            lambda event: self.reload_settings()
+        self.status_bar.pack(side="bottom", fill="x")
+        ttk.Frame(self, height=1, style="Line.TFrame").pack(
+            side="bottom", fill="x"
         )
-
-        ttk.Button(
-            toolbar,
-            text="Reload",
-            command=self.reload_settings
-        ).pack(side="left")
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(
@@ -252,13 +327,38 @@ class PermissionManager(tk.Tk):
         help_box.insert("1.0", HELP_TEXT)
         help_box.configure(state="disabled")
 
-        ttk.Separator(self).pack(fill="x")
+    def create_toolbar(self, toolbar):
+        ttk.Button(
+            toolbar,
+            text="Open project...",
+            command=self.open_project
+        ).pack(side="left")
 
         ttk.Label(
-            self,
-            textvariable=self.status,
-            padding=(15, 7)
-        ).pack(fill="x")
+            toolbar,
+            textvariable=self.location
+        ).pack(side="left", padx=12, fill="x", expand=True)
+
+        ttk.Label(toolbar, text="Settings").pack(side="left")
+
+        config_box = ttk.Combobox(
+            toolbar,
+            textvariable=self.config,
+            values=tuple(SETTINGS),
+            state="readonly",
+            width=12
+        )
+        config_box.pack(side="left", padx=8)
+        config_box.bind(
+            "<<ComboboxSelected>>",
+            lambda event: self.reload_settings()
+        )
+
+        ttk.Button(
+            toolbar,
+            text="Reload",
+            command=self.reload_settings
+        ).pack(side="left")
 
     def create_editor(self):
         split = ttk.Panedwindow(
@@ -344,7 +444,7 @@ class PermissionManager(tk.Tk):
 
         ttk.Checkbutton(
             right,
-            text="Include all subfolders recursively",
+            text="Include subfolders and future files",
             variable=self.recursive,
             command=self.update_preview
         ).pack(anchor="w", pady=15)
@@ -381,13 +481,14 @@ class PermissionManager(tk.Tk):
             wrap="word",
             state="disabled"
         )
-        self.preview.pack(fill="both", expand=True)
 
-        ttk.Button(
+        self.apply_button = ttk.Button(
             right,
             text="Review and apply permissions",
             command=self.apply_rules
-        ).pack(fill="x", pady=(12, 0))
+        )
+        self.apply_button.pack(side="bottom", fill="x", pady=(12, 0))
+        self.preview.pack(fill="both", expand=True)
 
     def create_overview(self):
         self.summary = tk.StringVar(
@@ -405,7 +506,7 @@ class PermissionManager(tk.Tk):
 
         self.rules = ttk.Treeview(
             frame,
-            columns=("action", "rule"),
+            columns=("action", "rule", "note"),
             show="headings",
             selectmode="extended"
         )
@@ -413,12 +514,11 @@ class PermissionManager(tk.Tk):
         self.rules.heading("action", text="Permission")
         self.rules.heading("rule", text="Tool / Path pattern")
 
-        self.rules.column("action", width=110, stretch=False)
-        self.rules.column("rule", width=650)
+        self.rules.heading("note", text="No effect because of")
 
-        self.rules.tag_configure("deny", foreground="#B42318")
-        self.rules.tag_configure("allow", foreground="#087443")
-        self.rules.tag_configure("ask", foreground="#996000")
+        self.rules.column("action", width=110, stretch=False)
+        self.rules.column("rule", width=420)
+        self.rules.column("note", width=380)
 
         scroll = ttk.Scrollbar(frame, command=self.rules.yview)
         self.rules.configure(yscrollcommand=scroll.set)
@@ -444,8 +544,9 @@ class PermissionManager(tk.Tk):
         ttk.Label(
             self.overview,
             text=(
-                "Shows explicit rules in this file only. "
-                "Other settings sources may also apply."
+                "Shows explicit rules in this file only. Overrides are "
+                "checked against your user and project settings, but not "
+                "managed or session rules."
             )
         ).pack(anchor="w")
 
@@ -485,16 +586,12 @@ class PermissionManager(tk.Tk):
             )
 
             for path in entries:
-                is_link = (
-                    path.is_symlink()
-                    or getattr(path, "is_junction", lambda: False)()
-                )
-
+                linked = is_link(path)
                 is_folder = path.is_dir()
 
                 label = path.name
 
-                if is_link:
+                if linked:
                     label += "  [Link]"
                 elif is_folder:
                     label = "[+] " + label
@@ -507,7 +604,7 @@ class PermissionManager(tk.Tk):
 
                 self.paths[item] = path
 
-                if is_folder and not is_link:
+                if is_folder and not linked:
                     self.tree.insert(item, "end", text="Loading...")
 
         except OSError as error:
@@ -541,24 +638,7 @@ class PermissionManager(tk.Tk):
         try:
             self.validate_destination(path)
 
-            raw = path.read_bytes() if path.exists() else None
-            data = json.loads(raw.decode("utf-8-sig")) if raw is not None else {}
-
-            if not isinstance(data, dict):
-                raise ValueError("Settings must contain a JSON object.")
-
-            permissions = data.get("permissions", {})
-
-            if not isinstance(permissions, dict):
-                raise ValueError("Invalid permissions object.")
-
-            for key in RULE_TYPES:
-                values = permissions.get(key, [])
-
-                if not isinstance(values, list) or not all(
-                    isinstance(value, str) for value in values
-                ):
-                    raise ValueError(f"Invalid {key} rules.")
+            raw, data = read_settings(path)
 
             self.original_bytes = raw
             self.data = data
@@ -574,14 +654,74 @@ class PermissionManager(tk.Tk):
 
     def validate_destination(self, path):
         for item in (path.parent, path):
-            if (
-                item.is_symlink()
-                or getattr(item, "is_junction", lambda: False)()
-                or item.resolve() != item
-            ):
+            if is_link(item) or item.resolve() != item:
                 raise ValueError(
                     "Linked settings destinations are not supported."
                 )
+
+    def find_conflicts(self, data):
+        """Find overridden rules as if data were saved to the open file."""
+
+        user_folder = Path.home() / ".claude"
+        files = [("User", user_folder / "settings.json", user_folder)]
+
+        if not self.global_mode:
+            files += [
+                (label, self.project / ".claude" / name, self.project)
+                for label, name in SETTINGS.items()
+            ]
+
+        sources = []
+        problems = []
+        seen = set()
+
+        for label, path, base in files:
+            # The home folder can itself be opened as a project.
+            if path in seen:
+                continue
+
+            seen.add(path)
+
+            try:
+                settings = (
+                    data if path == self.settings_path
+                    else read_settings(path)[1]
+                )
+                sources.append(
+                    Source(label, settings.get("permissions", {}), base)
+                )
+            except (OSError, ValueError) as error:
+                problems.append(
+                    f"Could not check {label} settings: {error}"
+                )
+
+        conflicts = find_conflicts(
+            sources,
+            home=Path.home(),
+            cwd=None if self.global_mode else self.project
+        )
+
+        return conflicts, problems
+
+    def new_warnings(self, updated):
+        """Describe rules that would stop having an effect after saving."""
+
+        def key(conflict):
+            return conflict.label, conflict.action, conflict.rule
+
+        existing = {
+            key(conflict) for conflict in self.find_conflicts(self.data)[0]
+        }
+        conflicts, problems = self.find_conflicts(updated)
+
+        return [
+            f"{conflict.action.upper()} {conflict.rule} "
+            f"({conflict.label}) will have no effect: "
+            f"{conflict.by_action.upper()} {conflict.by_rule} "
+            f"({conflict.by_label}) takes precedence."
+            for conflict in conflicts
+            if key(conflict) not in existing
+        ] + problems
 
     def refresh_overview(self):
         self.rules.delete(*self.rules.get_children())
@@ -593,6 +733,23 @@ class PermissionManager(tk.Tk):
         permissions = self.data.get("permissions", {})
         counts = []
 
+        label = next(
+            (
+                label for label, name in SETTINGS.items()
+                if not self.global_mode and name == self.settings_path.name
+            ),
+            "User"
+        )
+
+        notes = {
+            (conflict.action, conflict.rule): (
+                f"{conflict.by_action.title()} {conflict.by_rule} "
+                f"({conflict.by_label})"
+            )
+            for conflict in self.find_conflicts(self.data)[0]
+            if conflict.label == label
+        }
+
         for action in RULE_TYPES:
             values = permissions.get(action, [])
             counts.append(f"{action.title()}: {len(values)}")
@@ -601,7 +758,11 @@ class PermissionManager(tk.Tk):
                 self.rules.insert(
                     "",
                     "end",
-                    values=(action.title(), rule),
+                    values=(
+                        action.title(),
+                        rule,
+                        notes.get((action, rule), "")
+                    ),
                     tags=(action,)
                 )
 
@@ -625,46 +786,73 @@ class PermissionManager(tk.Tk):
             if item in self.paths
         ]
 
-    def pattern_for(self, path):
-        if (
-            path.is_symlink()
-            or getattr(path, "is_junction", lambda: False)()
-            or path.resolve(strict=True) != path
-        ):
+    def location_for(self, path):
+        """Return the rule path for a file or folder, without wildcards."""
+
+        if is_link(path) or path.resolve(strict=True) != path:
             raise ValueError(f"Linked paths are unsupported: {path}")
 
         relative = path.relative_to(self.project).as_posix()
 
-        if relative == ".":
-            relative = ""
+        return "" if relative == "." else "/" + check_literal(relative)
 
-        if any(char in relative for char in "*?[]()!\\\r\n"):
-            raise ValueError(
-                f"Unsupported pattern characters in: {relative}"
-            )
+    def patterns_for(self, path):
+        location = self.location_for(path)
 
-        pattern = "/" + relative
+        if not path.is_dir():
+            return [location]
 
-        if path.is_dir():
-            suffix = "**" if self.recursive.get() else "*"
-            pattern = pattern.rstrip("/") + "/" + suffix
+        if self.recursive.get():
+            return [location + "/**"]
 
-        return pattern
+        # "folder/*" also matches subfolders and everything in them,
+        # so files directly inside the folder are listed one by one.
+        patterns = []
+
+        for entry in sorted(path.iterdir()):
+            if is_link(entry):
+                raise ValueError(f"Linked paths are unsupported: {entry}")
+
+            if not entry.is_dir():
+                patterns.append(f"{location}/{check_literal(entry.name)}")
+
+        return patterns
 
     def proposed_changes(self):
         changes = []
 
-        for path in self.selected_paths():
-            pattern = self.pattern_for(path)
+        actions = (
+            ("Read", self.read_action.get()),
+            ("Edit", self.edit_action.get())
+        )
 
-            for tool, action in (
-                ("Read", self.read_action.get()),
-                ("Edit", self.edit_action.get())
+        for path in self.selected_paths():
+            patterns = self.patterns_for(path)
+            direct_only = path.is_dir() and not self.recursive.get()
+
+            if direct_only and not patterns and any(
+                action not in ("Unchanged", "Default")
+                for _, action in actions
             ):
-                if action != "Unchanged":
-                    changes.append(
-                        (action.lower(), f"{tool}({pattern})")
-                    )
+                raise ValueError(
+                    f"No files directly inside: {path}\n"
+                    "Include subfolders to cover its contents."
+                )
+
+            for tool, action in actions:
+                if action == "Unchanged":
+                    continue
+
+                changes.extend(
+                    (action.lower(), f"{tool}({pattern})")
+                    for pattern in patterns
+                )
+
+                # Earlier versions wrote this rule for a single level.
+                if direct_only and action == "Default":
+                    changes.append((
+                        "default", f"{tool}({self.location_for(path)}/*)"
+                    ))
 
         return changes
 
@@ -712,25 +900,7 @@ class PermissionManager(tk.Tk):
                 )
                 return
 
-            updated = json.loads(json.dumps(self.data))
-            permissions = updated.setdefault("permissions", {})
-
-            for action, rule in changes:
-                for key in RULE_TYPES:
-                    if key in permissions:
-                        permissions[key] = [
-                            existing
-                            for existing in permissions[key]
-                            if existing != rule
-                        ]
-
-                if action != "default":
-                    permissions.setdefault(action, []).append(rule)
-
-            if not permissions and "permissions" not in self.data:
-                updated.pop("permissions", None)
-
-            self.confirm_save(updated)
+            self.confirm_save(apply_changes(self.data, changes))
 
         except (ValueError, OSError) as error:
             messagebox.showerror("Cannot apply rules", str(error))
@@ -752,7 +922,7 @@ class PermissionManager(tk.Tk):
         permissions = updated["permissions"]
 
         for item in selected:
-            action, rule = self.rules.item(item, "values")
+            action, rule, _ = self.rules.item(item, "values")
             action = action.lower()
 
             permissions[action] = [
@@ -826,7 +996,7 @@ class PermissionManager(tk.Tk):
         ttk.Label(
             dialog,
             text=f"{destination}\n{self.settings_path}",
-            foreground="#185ABD",
+            style="Accent.TLabel",
             wraplength=730
         ).grid(
             row=1,
@@ -851,8 +1021,10 @@ class PermissionManager(tk.Tk):
             pady=5
         )
 
-        box.tag_configure("added", foreground="#087443")
-        box.tag_configure("removed", foreground="#B42318")
+        warnings = self.new_warnings(updated)
+
+        for warning in warnings:
+            box.insert("end", f"! {warning}\n\n", "warning")
 
         for line in lines:
             tag = "added" if line.startswith("+") else "removed"
@@ -872,7 +1044,10 @@ class PermissionManager(tk.Tk):
 
         ttk.Label(
             controls,
-            text=f"{len(lines)} pending changes"
+            text=(
+                f"{len(lines)} pending changes"
+                + (f", {len(warnings)} warnings" if warnings else "")
+            )
         ).grid(row=0, column=0, sticky="w")
 
         def commit():
@@ -920,6 +1095,7 @@ class PermissionManager(tk.Tk):
         dialog.bind("<Escape>", lambda event: dialog.destroy())
         dialog.bind("<Control-s>", lambda event: commit())
 
+        claude_theme.style_widgets(dialog, self.palette)
         dialog.focus_set()
 
     def save_settings(self, updated):
@@ -952,15 +1128,7 @@ class PermissionManager(tk.Tk):
 
             # Back up existing settings.
             if path.exists():
-                timestamp = datetime.now().strftime(
-                    "%Y%m%d-%H%M%S-%f"
-                )
-
-                backup = path.with_name(
-                    f"{path.name}.{timestamp}.bak"
-                )
-
-                shutil.copy2(path, backup)
+                back_up(path)
 
             # Write a temporary configuration file.
             with tempfile.NamedTemporaryFile(
@@ -1041,8 +1209,4 @@ class PermissionManager(tk.Tk):
             json.dumps(self.data, indent=2, ensure_ascii=False)
         )
         text.configure(state="disabled")
-
-
-if __name__ == "__main__":
-    app = PermissionManager()
-    app.mainloop()
+        claude_theme.style_widgets(window, self.palette)

@@ -6,7 +6,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
-from claude_permissions import PermissionManager
+from claude_permissions import PermissionManager, is_link
+from claude_rules import check_literal
 
 
 DRIVE_TYPES = {
@@ -31,23 +32,9 @@ class SystemPermissionManager(PermissionManager):
         self.title("Claude Permission Manager — System Explorer")
         self.geometry("1200x780")
 
-        self.configure_toolbar()
         self.load_system()
 
-    def configure_toolbar(self):
-        header = next(
-            widget for widget in self.winfo_children()
-            if isinstance(widget, ttk.Frame)
-        )
-
-        toolbar = next(
-            widget for widget in header.winfo_children()
-            if isinstance(widget, ttk.Frame)
-        )
-
-        for widget in toolbar.winfo_children():
-            widget.destroy()
-
+    def create_toolbar(self, toolbar):
         ttk.Button(
             toolbar,
             text="This PC",
@@ -178,11 +165,6 @@ class SystemPermissionManager(PermissionManager):
                 text="Loading..."
             )
 
-        self.tree.tag_configure(
-            "drive",
-            foreground="#185ABD"
-        )
-
         self.reload_settings()
         self.tabs.select(0)
 
@@ -297,13 +279,11 @@ class SystemPermissionManager(PermissionManager):
         except (PermissionError, OSError) as error:
             self.status.set(f"Cannot access directory: {error}")
 
-    def pattern_for(self, path):
-        """Generate absolute rules for global configuration."""
+    def location_for(self, path):
+        """Return an absolute rule path for global configuration."""
 
         if not self.global_mode:
-            return super().pattern_for(path)
-
-        is_drive = path == Path(path.anchor)
+            return super().location_for(path)
 
         if os.name == "nt":
             drive = path.drive
@@ -313,51 +293,20 @@ class SystemPermissionManager(PermissionManager):
                     "Only drive-letter paths are supported."
                 )
 
-            prefix = f"//{drive[0].lower()}"
-
-            relative = "/".join(path.parts[1:])
-
+            root = f"//{drive[0].lower()}"
         else:
-            prefix = "//"
-            relative = path.as_posix().lstrip("/")
+            root = "/"
 
-        if any(char in relative for char in "*?[]()!\\\r\n"):
-            raise ValueError(
-                f"Unsupported pattern characters: {relative}"
-            )
+        if path == Path(path.anchor):
+            return root
 
-        if is_drive:
-            if os.name == "nt":
-                return prefix + (
-                    "/**" if self.recursive.get() else "/*"
-                )
-
-            return "//**" if self.recursive.get() else "//*"
-
-        if (
-            path.is_symlink()
-            or getattr(path, "is_junction", lambda: False)()
-        ):
-            raise ValueError(
-                f"Linked paths are unsupported: {path}"
-            )
+        if is_link(path):
+            raise ValueError(f"Linked paths are unsupported: {path}")
 
         if not path.exists():
-            raise ValueError(
-                f"Path no longer exists: {path}"
-            )
+            raise ValueError(f"Path no longer exists: {path}")
 
-        if os.name == "nt":
-            pattern = f"{prefix}/{relative}"
-        else:
-            pattern = f"//{relative}"
-
-        if path.is_dir():
-            pattern += (
-                "/**" if self.recursive.get() else "/*"
-            )
-
-        return pattern
+        return f"{root}/{check_literal('/'.join(path.parts[1:]))}"
 
     def apply_rules(self):
         """Warn before applying drive-wide permissions."""
@@ -373,7 +322,7 @@ class SystemPermissionManager(PermissionManager):
             recursive = (
                 "All files and nested directories"
                 if self.recursive.get()
-                else "Immediate children"
+                else "Files directly inside (no subfolders)"
             )
 
             approved = messagebox.askyesno(
@@ -431,8 +380,3 @@ class SystemPermissionManager(PermissionManager):
                 f"{len(selected)} items selected"
                 f"  •  {drives} complete drives"
             )
-
-
-if __name__ == "__main__":
-    app = SystemPermissionManager()
-    app.mainloop()

@@ -2,10 +2,11 @@ import re
 import tkinter as tk
 
 from tkinter import ttk, messagebox
-from tkinter.scrolledtext import ScrolledText
 
 from claude_drives import SystemPermissionManager
-from claude_permissions import ACTIONS, RULE_TYPES
+from claude_permissions import ACTIONS
+from claude_rules import apply_changes
+from claude_theme import ScrolledText
 
 
 FILE_TYPES = {
@@ -41,7 +42,7 @@ FILE_TYPES = {
         "db sqlite sqlite3 sql mdb accdb"
     ),
     "Credentials": (
-        "pem key pfx p12 ppk jks"
+        "pem key pfx p12 ppk jks keystore kdbx"
     ),
     "Executables": (
         "exe dll msi com sys"
@@ -62,6 +63,23 @@ FILE_TYPES = {
     "Design Files": (
         "psd psb ai eps xcf kra blend"
     ),
+}
+
+# Secrets that an extension cannot identify.
+FILE_NAMES = {
+    "Secret Files": (
+        ".env .env.* .netrc _netrc .npmrc .pypirc .pgpass .htpasswd "
+        ".git-credentials id_rsa id_dsa id_ecdsa id_ed25519 "
+        ".aws/credentials .docker/config.json .kube/config"
+    ),
+}
+
+CATEGORIES = {
+    **{
+        name: [f"*.{extension}" for extension in extensions.split()]
+        for name, extensions in FILE_TYPES.items()
+    },
+    **{name: names.split() for name, names in FILE_NAMES.items()},
 }
 
 
@@ -106,6 +124,7 @@ class FileTypePermissionManager(SystemPermissionManager):
         )
 
         self.update_type_preview()
+        self.apply_theme()
 
     def create_filetype_tab(self):
         self.type_tab = ttk.Frame(self.tabs, padding=12)
@@ -202,7 +221,7 @@ class FileTypePermissionManager(SystemPermissionManager):
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
 
-        for category, extensions in FILE_TYPES.items():
+        for category, names in CATEGORIES.items():
             variable = tk.BooleanVar(value=False)
             self.category_vars[category] = variable
 
@@ -219,14 +238,15 @@ class FileTypePermissionManager(SystemPermissionManager):
             ttk.Label(
                 row,
                 text="  ".join(
-                    f".{extension}"
-                    for extension in extensions.split()
+                    name.removeprefix("*") for name in names
                 ),
-                foreground="#667085",
+                style="Muted.TLabel",
                 wraplength=500
             ).pack(anchor="w", padx=22)
 
-            ttk.Separator(content).pack(fill="x")
+            ttk.Frame(content, height=1, style="Line.TFrame").pack(
+                fill="x"
+            )
 
         custom = ttk.LabelFrame(
             left,
@@ -243,7 +263,7 @@ class FileTypePermissionManager(SystemPermissionManager):
         ttk.Label(
             custom,
             text="Example: .png, .jpg, .safetensors, .tar.gz",
-            foreground="#667085"
+            style="Muted.TLabel"
         ).pack(anchor="w", pady=(5, 0))
 
         ttk.Label(
@@ -321,13 +341,14 @@ class FileTypePermissionManager(SystemPermissionManager):
             height=12,
             state="disabled"
         )
-        self.type_preview.pack(fill="both", expand=True)
 
-        ttk.Button(
+        self.type_apply_button = ttk.Button(
             right,
             text="Review and apply file type permissions",
             command=self.apply_type_rules
-        ).pack(fill="x", pady=(12, 0))
+        )
+        self.type_apply_button.pack(side="bottom", fill="x", pady=(12, 0))
+        self.type_preview.pack(fill="both", expand=True)
 
     def make_dropdown(self, parent, label, variable, values):
         ttk.Label(
@@ -372,6 +393,7 @@ class FileTypePermissionManager(SystemPermissionManager):
 
     def select_sensitive(self):
         categories = {
+            "Secret Files",
             "Credentials",
             "Databases",
             "Documents",
@@ -388,14 +410,14 @@ class FileTypePermissionManager(SystemPermissionManager):
         self.type_edit.set(edit)
         self.update_type_preview()
 
-    def get_extensions(self):
-        extensions = set()
+    def get_names(self):
+        """Return the file name patterns that are selected."""
+
+        names = set()
 
         for category, variable in self.category_vars.items():
             if variable.get():
-                extensions.update(
-                    FILE_TYPES[category].split()
-                )
+                names.update(CATEGORIES[category])
 
         custom = self.custom_extensions.get().strip()
 
@@ -417,9 +439,13 @@ class FileTypePermissionManager(SystemPermissionManager):
                         f"Invalid extension: {token}"
                     )
 
-                extensions.add(token)
+                names.add(f"*.{token}")
 
-        return sorted(extensions)
+        # Names such as .aws/credentials are always inside a subfolder.
+        if not self.type_recursive.get():
+            names = {name for name in names if "/" not in name}
+
+        return sorted(names)
 
     def get_type_prefixes(self):
         recursive = self.type_recursive.get()
@@ -452,23 +478,7 @@ class FileTypePermissionManager(SystemPermissionManager):
                     f"Select directories or drives only: {path}"
                 )
 
-            # Reuse the explorer's existing path validation
-            # and Windows drive normalization.
-
-            original_recursive = self.recursive.get()
-
-            try:
-                self.recursive.set(False)
-                existing_pattern = self.pattern_for(path)
-            finally:
-                self.recursive.set(original_recursive)
-
-            if not existing_pattern.endswith("/*"):
-                raise ValueError(
-                    f"Unexpected directory pattern: {existing_pattern}"
-                )
-
-            base = existing_pattern[:-1]
+            base = self.location_for(path) + "/"
 
             if recursive:
                 base += "**/"
@@ -478,17 +488,17 @@ class FileTypePermissionManager(SystemPermissionManager):
         return sorted(prefixes)
 
     def proposed_type_changes(self):
-        extensions = self.get_extensions()
+        names = self.get_names()
 
-        if not extensions:
+        if not names:
             return []
 
         prefixes = self.get_type_prefixes()
         changes = set()
 
         for prefix in prefixes:
-            for extension in extensions:
-                pattern = f"{prefix}*.{extension}"
+            for name in names:
+                pattern = f"{prefix}{name}"
 
                 for tool, action in (
                     ("Read", self.type_read.get()),
@@ -507,7 +517,7 @@ class FileTypePermissionManager(SystemPermissionManager):
             return
 
         try:
-            extensions = self.get_extensions()
+            names = self.get_names()
             changes = self.proposed_type_changes()
 
             scope = (
@@ -518,7 +528,7 @@ class FileTypePermissionManager(SystemPermissionManager):
 
             self.type_status.set(
                 f"{scope}  |  "
-                f"{len(extensions)} extensions  |  "
+                f"{len(names)} file patterns  |  "
                 f"{len(changes)} rules"
             )
 
@@ -543,8 +553,6 @@ class FileTypePermissionManager(SystemPermissionManager):
         self.type_preview.configure(state="disabled")
 
     def apply_type_rules(self):
-        import copy
-
         if self.settings_path is None:
             messagebox.showerror(
                 "Settings unavailable",
@@ -578,31 +586,10 @@ class FileTypePermissionManager(SystemPermissionManager):
                 if not approved:
                     return
 
-            updated = copy.deepcopy(self.data)
-            permissions = updated.setdefault("permissions", {})
-
-            for action, rule in changes:
-
-                for key in RULE_TYPES:
-                    if key in permissions:
-                        permissions[key] = [
-                            existing
-                            for existing in permissions[key]
-                            if existing != rule
-                        ]
-
-                if action != "default":
-                    permissions.setdefault(action, []).append(rule)
-
-            self.confirm_save(updated)
+            self.confirm_save(apply_changes(self.data, changes))
 
         except (ValueError, OSError) as error:
             messagebox.showerror(
                 "Cannot apply permissions",
                 str(error)
             )
-
-
-if __name__ == "__main__":
-    app = FileTypePermissionManager()
-    app.mainloop()

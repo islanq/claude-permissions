@@ -1,0 +1,69 @@
+import json
+import tempfile
+import unittest
+
+from pathlib import Path
+from unittest import mock
+
+
+class AppTestCase(unittest.TestCase):
+    """Run the real app against a throwaway home folder and project."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+
+        root = Path(temporary.name).resolve()
+        self.home = root / "home"
+        self.project = root / "project"
+        self.home.mkdir()
+        self.project.mkdir()
+
+        # Never read or write the real user's settings.
+        patcher = mock.patch.object(Path, "home", return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.dialogs = []
+
+        for name in ("showerror", "showinfo", "showwarning"):
+            patcher = mock.patch(
+                f"tkinter.messagebox.{name}",
+                side_effect=lambda *a, **k: self.dialogs.append(a)
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def open_app(self, project=True):
+        from claude_filetypes import FileTypePermissionManager
+
+        app = FileTypePermissionManager()
+        self.addCleanup(app.destroy)
+        app.withdraw()
+
+        if project:
+            with mock.patch(
+                "tkinter.filedialog.askdirectory",
+                return_value=str(self.project)
+            ):
+                app.open_project()
+
+        return app
+
+    def select(self, app, path):
+        for item, candidate in app.paths.items():
+            if candidate == path:
+                app.tree.selection_set(item)
+                return
+
+        raise AssertionError(f"{path} is not in the tree")
+
+    @staticmethod
+    def write_settings(folder, permissions, name="settings.json"):
+        path = folder / ".claude" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps({"permissions": permissions}),
+            encoding="utf-8"
+        )
+        return path
