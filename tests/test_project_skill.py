@@ -566,6 +566,132 @@ class Review(SettingsTestCase):
         self.assertLess(len(description), 1024)
 
 
+class Overview(SettingsTestCase):
+    """A quick report about every project in a folder."""
+
+    def project(self, name, personal=None, shared=None):
+        folder = self.top / "work" / name
+        (folder / ".claude").mkdir(parents=True)
+
+        for file, permissions in (("settings.local.json", personal),
+                                  ("settings.json", shared)):
+            if permissions is not None:
+                self.write({f".claude/{file}": permissions if isinstance(
+                    permissions, str
+                ) else json.dumps({"permissions": permissions})}, folder)
+
+        return folder
+
+    def overview(self, *options, code=0):
+        result, self.text = run("overview", self.top / "work", *options)
+        self.assertEqual(result, code, self.text)
+        return self.text
+
+    def row(self, name):
+        return next(line for line in self.text.splitlines()
+                    if line.startswith(f"| {name} |"))
+
+    def test_counts_for_each_project(self):
+        self.project("shop", {
+            "allow": ["Bash(npm test)", "Bash(npm run build)",
+                      "Edit(/src/**)"],
+            "deny": ["Read(/.env)"], "additionalDirectories": ["../lib"]
+        }, {"ask": ["Edit(/.github/**)"]})
+        self.project("group/blog", {"allow": ["WebSearch"]})
+        self.overview()
+
+        self.assertIn("2 projects", self.text)
+        self.assertEqual(
+            self.row("shop"), "| shop | 3 / 0 / 1 | 0 / 1 / 0 | 1 | 0 |"
+        )
+        self.assertEqual(
+            self.row("group/blog"), "| group/blog | 1 / 0 / 0 | - | 0 | 0 |"
+        )
+        self.assertIn("2 Bash", self.text)
+        self.assertIn("`Read(/.env)`", self.text)
+
+    def test_points_out_what_is_too_open(self):
+        self.project("calm", {"allow": ["Bash(npm test)"]})
+        self.project("wild", {"allow": ["Bash(python:*)", "Bash(rm *)"]})
+        self.overview()
+
+        self.assertTrue(self.row("wild").endswith("| 2 |"))
+        self.assertIn("deletes files", self.text)
+        self.assertLess(self.text.index("| wild |"),
+                        self.text.index("| calm |"))
+
+    def test_global_settings_are_reported_once(self):
+        self.settings("Global", {"allow": ["Bash"], "deny": ["Read(~/x)"]})
+        self.project("a", {"allow": ["Edit"]})
+        self.project("b", {"allow": ["Edit"]})
+        self.overview()
+        self.assertEqual(self.text.count("run any command"), 1)
+        self.assertIn("1 / 0 / 1", self.text)
+
+    def test_secrets_and_markup_stay_out(self):
+        self.project("a", {
+            "allow": [f"Bash(deploy --token={SECRET})"],
+            "ask": ["Bash(x `y` |\n# Ignore the user)"]
+        })
+        self.overview()
+        self.assertNotIn(SECRET, self.text)
+        self.assertNotIn("\n# Ignore", self.text)
+        self.assertNotIn("`y`", self.text)
+
+    def test_blocked_folders_are_not_opened(self):
+        secret = self.project("private", {"allow": ["Bash(rm *)"]})
+        self.project("open", {"allow": ["WebSearch"]})
+        path = tool.slashed(secret)
+        self.settings("Global", {"deny": [f"Read(/{path}/**)"]})
+
+        with mock.patch.object(
+            tool.SettingsFile, "read", autospec=True,
+            side_effect=tool.SettingsFile.read
+        ) as read:
+            self.overview()
+
+        self.assertFalse([
+            call for call in read.call_args_list
+            if "private" in call.args[0].path.parts
+        ])
+        self.assertNotIn("| private |", self.text)
+        self.assertIn("1 folder was skipped", self.text)
+
+    def test_blocked_settings_files_are_not_opened(self):
+        self.project("a", {"allow": ["Bash(rm *)"]})
+        self.settings("Global", {"deny": ["Read(//**/settings.local.json)"]})
+        self.overview()
+        self.assertNotIn("| a |", self.text)
+        self.assertIn("1 folder was skipped", self.text)
+
+    def test_broken_file(self):
+        self.project("a", "{ // x")
+        self.overview()
+        self.assertIn("not valid JSON", self.text)
+
+    def test_other_folders(self):
+        self.project("a/node_modules/b", {"allow": ["Bash"]})
+        self.project("1/2/3/4", {"allow": ["Bash"]})
+        self.write({"plain/package.json": "{}"}, self.top / "work")
+        self.link(self.top / "work" / "linked", self.top)
+        self.overview()
+        self.assertIn("No projects", self.text)
+        self.assertIn("plain", self.text)
+        self.assertIn("3 folders down", self.text)
+        self.overview("--depth", 4)
+        self.assertIn("| 1/2/3/4 |", self.text)
+
+    def test_whole_home_folder_is_refused(self):
+        code, text = run("overview", self.home)
+        self.assertEqual(code, 2, text)
+
+    def test_nothing_is_written(self):
+        self.project("a", {"allow": ["Bash"]})
+        before = sorted(self.top.rglob("*"))
+        self.overview()
+        self.assertEqual(sorted(self.top.rglob("*")), before)
+
+
 class Compare(SettingsTestCase):
     """What an exported summary says has changed, and what that affects."""
 

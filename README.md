@@ -82,6 +82,12 @@ Then ask in your own words, in a new Claude session:
 
 Claude answers whether the rules are too open, too strict or fine, and writes a JSON file with what to add. Import that file in the app and review it like any other change. The skill never changes your settings, never opens files that look like secrets, and an imported file can never allow commands or loosen a rule you have.
 
+### See all projects at once
+
+> Give me a quick summary of the permissions in each of my projects.
+
+Claude reads the settings of every project in a folder and shows a table: how many rules allow, ask or block, which extra folders are open, and what is worth checking. It skips folders that your global settings block, and hides text that looks like a password.
+
 ### After you change permissions
 
 An agent that already works in the project may still use the old folders. Choose **File > Export permissions summary...** and tell Claude:

@@ -2,11 +2,12 @@
 
     python project_permissions.py scan <folder>
     python project_permissions.py review <folder>
+    python project_permissions.py overview <folder with projects>
     python project_permissions.py check <file.json> --project <folder>
     python project_permissions.py compare <summary.json> --project <folder>
 
 All of them only read. They name possible secret files but never open them.
-"review" and "compare" also read the permissions in Claude Code's settings
+"review", "overview" and "compare" also read the permissions in Claude Code's settings
 files. "check" is for files that the app imports, "compare" for summaries that
 it exports.
 """
@@ -1579,7 +1580,7 @@ RECORD_WORDS = (
 class Review:
     """Compares the current permissions with what a project holds."""
 
-    def __init__(self, project, found):
+    def __init__(self, project, found, files=None):
         self.project = Path(project)
         self.found = found          # The result of a scan.
         self.too_open = []
@@ -1590,7 +1591,7 @@ class Review:
             "session only.",
             "Hooks, plugins and MCP servers, which can also allow or block."
         ]
-        self.files = self.settings_files()
+        self.files = files or self.settings_files()
         self.patterns = []          # (state, rule, scope, tool, regex)
 
         for file in self.files:
@@ -1655,24 +1656,27 @@ class Review:
 
     def run(self):
         for file in self.files:
-            for state, rule in file.rules:
-                if self.check_form(file, rule) or self.check_overridden(
-                    file, state, rule
-                ):
-                    continue
-
-                if state == "allow":
-                    self.check_allowed(file, rule)
-                else:
-                    self.check_restricted(file, state, rule)
-
-            self.check_folders(file)
+            self.check_file(file)
 
         self.check_mode()
         self.check_secrets()
         self.check_records()
         self.check_project_folders()
         return self.result()
+
+    def check_file(self, file):
+        for state, rule in file.rules:
+            if self.check_form(file, rule) or self.check_overridden(
+                file, state, rule
+            ):
+                continue
+
+            if state == "allow":
+                self.check_allowed(file, rule)
+            else:
+                self.check_restricted(file, state, rule)
+
+        self.check_folders(file)
 
     def check_form(self, file, rule):
         """Report rules that never match. Return whether this is one."""
@@ -2015,6 +2019,325 @@ def review(folder, max_entries, max_seconds):
 
     found = Scan(root, max_entries, max_seconds).run()
     show(Review(root, found).run())
+    return 0
+
+
+# -------------------------------------------------------------------- Overview
+
+MAX_POINTS = 5
+MAX_NAMES = 10
+
+
+def quoted(text, maximum=100):
+    """Write text from a file so that it cannot change the report's layout."""
+
+    text = " ".join(hide_secrets(str(text)).split()).replace("`", "'")
+    text = text if len(text) <= maximum else text[:maximum] + "..."
+    return f"`{text}`"
+
+
+def plain(text):
+    """Write a folder name so that it fits in a table."""
+
+    return re.sub(r"([|`*_<\[\]])", r"\\\1", " ".join(text.split()))
+
+
+def some(names):
+    """List the first names, and say how many more there are."""
+
+    more = len(names) - MAX_NAMES
+    return ", ".join(names[:MAX_NAMES]) + (f" and {more} more" * (more > 0))
+
+
+def count(number, noun):
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+class ProjectOverview:
+    """The permissions in one project's own settings files."""
+
+    def __init__(self, name, folder, user_file):
+        self.name = name
+        self.personal, self.shared = [
+            SettingsFile(scope, folder / ".claude" / file, folder)
+            for scope, file in (("Personal", "settings.local.json"),
+                                ("Shared", "settings.json"))
+        ]
+        self.files = [self.personal, self.shared]
+
+        # Global rules can win over these, but have their own section.
+        review = Review(folder, None, [user_file, self.shared, self.personal])
+
+        for file in self.files:
+            review.check_file(file)
+
+        review.check_mode()
+        self.points = [
+            f"{file.scope} settings: {file.problem}"
+            for file in self.files if file.problem
+        ] + points(review, ("Personal", "Shared"))
+
+    def row(self):
+        cells = [plain(self.name)]
+        cells += [
+            "/".join(f" {number} " for number in state_counts(file)).strip()
+            if file.found else "-" for file in self.files
+        ]
+        cells += [sum(len(file.folders) for file in self.files),
+                  len(self.points)]
+        return f"| {' | '.join(map(str, cells))} |"
+
+    def details(self):
+        lines = [f"### {plain(self.name)}", ""]
+        rules = [pair for file in self.files for pair in file.rules]
+        tools = Counter(
+            split_rule(rule)[0] for state, rule in rules if state == "allow"
+        )
+
+        if tools:
+            lines.append("- Allowed: " + some([
+                f"{number} {plain(hide_secrets(tool)[:60])}"
+                for tool, number in tools.most_common()
+            ]))
+
+        for state, label in (("ask", "Asks first"), ("deny", "Blocked")):
+            names = [quoted(rule) for kind, rule in rules if kind == state]
+
+            if names:
+                lines.append(f"- {label}: {some(names)}")
+
+        folders = [quoted(name) for file in self.files
+                   for name in file.folders]
+
+        if folders:
+            lines.append(f"- Extra folders: {some(folders)}")
+
+        general = {
+            name: value for file in reversed(self.files)
+            for name, value in file.general.items()
+        }
+
+        if general:
+            lines.append("- Other settings: " + some([
+                quoted(f"{name}: {json.dumps(value)}")
+                for name, value in general.items()
+            ]))
+
+        return lines + point_lines(self.points) + [""]
+
+
+def state_counts(file):
+    states = Counter(state for state, _ in file.rules)
+    return [states[state] for state in ("allow", "ask", "deny")]
+
+
+def points(review, scopes):
+    """Describe what a review found in these settings files."""
+
+    return [
+        f"{label}, {item['scope'].lower()}: {quoted(item['what'])}. "
+        f"{item['why']}"
+        for label, findings in (
+            ("Too open", review.too_open),
+            ("No effect", review.no_effect),
+            ("Too strict", review.too_strict),
+        )
+        for item in merge_findings(findings) if item["scope"] in scopes
+    ]
+
+
+def point_lines(found):
+    lines = [f"- Check: {point}" for point in found[:MAX_POINTS]]
+
+    if len(found) > MAX_POINTS:
+        lines.append(f"- {len(found) - MAX_POINTS} more to check. Review "
+                     "this project to see them.")
+
+    return lines
+
+
+class ProjectSearch:
+    """Finds folders with Claude Code settings, without opening other files."""
+
+    def __init__(self, root, depth, max_entries, max_seconds):
+        self.root = root
+        self.depth = depth
+        self.max_entries = max_entries
+        self.stop_at = time.monotonic() + max_seconds
+        self.projects = []          # (name, folder)
+        self.without = []           # Names of projects without settings.
+        self.skipped = 0            # Folders that Claude may not read.
+        self.unreadable = 0
+        self.limits = []
+
+        override = os.environ.get("CLAUDE_CONFIG_DIR")
+        self.user = Path(override) if override else Path.home() / ".claude"
+        self.user_file = SettingsFile(
+            "Global", self.user / "settings.json", self.user
+        )
+
+    def is_blocked(self, path, folder):
+        """Tell whether the global settings stop Claude from reading this."""
+
+        return any(
+            rule_regex(state, split_rule(rule)[1], self.user, folder)
+            .fullmatch(slashed(path))
+            for state, rule in self.user_file.rules
+            if state == "deny" and split_rule(rule)[0] == "Read"
+            and not (split_rule(rule)[1] or "").startswith("!")
+        )
+
+    def run(self):
+        waiting = deque([(self.root, 0, False)])
+        entries = 0
+        deeper = False
+
+        while waiting:
+            folder, depth, inside = waiting.popleft()
+
+            if self.is_blocked(folder / PROBE, folder):
+                self.skipped += 1
+                continue
+
+            try:
+                with os.scandir(folder) as found:
+                    items = sorted(found, key=lambda item: item.name.lower())
+            except OSError:
+                self.unreadable += 1
+                continue
+
+            entries += len(items)
+            known = self.look_at(folder, items, inside)
+            children = [
+                folder / item.name for item in items
+                if not item.name.startswith(".")
+                and item.name.lower() not in NEVER_OPEN
+                and not item.is_symlink() and not item.is_junction()
+                and item.is_dir(follow_symlinks=False)
+            ]
+
+            if depth < self.depth:
+                waiting += [(child, depth + 1, known) for child in children]
+            elif children:
+                deeper = True
+
+            if entries >= self.max_entries or time.monotonic() > self.stop_at:
+                if waiting:
+                    self.limits.append(
+                        f"Stopped after {entries} files and folders, so some "
+                        "projects may be missing."
+                    )
+                break
+
+        if deeper:
+            self.limits.append(
+                f"Looked {count(self.depth, 'folder')} down. Use --depth to "
+                "look deeper."
+            )
+
+    def look_at(self, folder, items, inside):
+        """Note a project. Return whether this folder belongs to one."""
+
+        claude = folder / ".claude"
+        files = [
+            claude / name for name in ("settings.local.json", "settings.json")
+        ]
+        name = folder.relative_to(self.root).as_posix()
+        name = folder.name if name == "." else name
+
+        if claude != self.user and not is_junction_or_link(claude) and any(
+            file.is_file() for file in files
+        ):
+            if any(self.is_blocked(file, folder) for file in files
+                   if file.is_file()):
+                self.skipped += 1
+            else:
+                self.projects.append((name, folder))
+
+            return True
+
+        if not inside and any(
+            item.name == ".git" or matches(item.name, STACKS)
+            for item in items
+        ):
+            self.without.append(name)
+            return True
+
+        return inside
+
+
+def is_junction_or_link(path):
+    return path.is_symlink() or path.is_junction()
+
+
+def overview(folder, depth, max_entries, max_seconds):
+    """Print a short report about the permissions of every project."""
+
+    root = project_folder(folder)
+
+    if not root:
+        return 2
+
+    search = ProjectSearch(root, depth, max_entries, max_seconds)
+    search.run()
+    user_file = search.user_file
+    projects = [
+        ProjectOverview(name, path, user_file)
+        for name, path in search.projects
+    ]
+    projects.sort(key=lambda project: (-len(project.points),
+                                       project.name.lower()))
+
+    lines = [f"# Permissions of {count(len(projects), 'project')}"
+             if projects else "# No projects with their own permissions", "",
+             f"Looked in {quoted(root, 300)}.", ""]
+
+    if projects:
+        lines += [
+            "Numbers are rules: allowed / asks first / blocked.", "",
+            "| Project | Personal | Shared | Extra folders | To check |",
+            "| - | - | - | - | - |", *(item.row() for item in projects), ""
+        ]
+
+    lines += ["## Global settings, for every project", ""]
+
+    if user_file.found and not user_file.problem:
+        lines.append("- Rules: " + " / ".join(
+            map(str, state_counts(user_file))
+        ))
+    else:
+        lines.append(f"- {user_file.problem or 'There are none.'}")
+
+    review = Review(root, None, [user_file])
+    review.check_file(user_file)
+    review.check_mode()
+    review.check_records()
+    lines += point_lines(points(review, ("Global", "Every project")))
+    lines.append("")
+
+    if projects:
+        lines += ["## Each project", ""]
+
+        for project in projects:
+            lines += project.details()
+
+    lines += ["## Not in this report", ""]
+
+    if search.without:
+        lines.append("- Projects without settings of their own: "
+                     + some([plain(name) for name in search.without]))
+    if search.skipped:
+        verb = "was" if search.skipped == 1 else "were"
+        lines.append(f"- {count(search.skipped, 'folder')} {verb} skipped, "
+                     "because your global settings block reading there.")
+    if search.unreadable:
+        lines.append(f"- {count(search.unreadable, 'folder')} could not be "
+                     "opened.")
+
+    lines += [f"- {limit}" for limit in search.limits]
+    lines.append("- Links, hidden folders, rules that an organization "
+                 "manages, hooks, plugins and MCP servers.")
+    print("\n".join(lines))
     return 0
 
 
@@ -3494,6 +3817,15 @@ def main(arguments=None):
         command.add_argument("--max-entries", type=int, default=20000)
         command.add_argument("--max-seconds", type=float, default=20)
 
+    command = commands.add_parser(
+        "overview", help="report the permissions of every project in a folder"
+    )
+    command.add_argument("folder")
+    command.add_argument("--depth", type=int, default=3,
+                         help="how many folders down to look (default: 3)")
+    command.add_argument("--max-entries", type=int, default=50000)
+    command.add_argument("--max-seconds", type=float, default=20)
+
     command = commands.add_parser("check", help="check a permissions file")
     command.add_argument("file")
     command.add_argument("--project", help="also compare with this folder")
@@ -3522,6 +3854,12 @@ def main(arguments=None):
         action = scan if options.command == "scan" else review
         return action(
             options.folder, options.max_entries, options.max_seconds
+        )
+
+    if options.command == "overview":
+        return overview(
+            options.folder, options.depth, options.max_entries,
+            options.max_seconds
         )
 
     return check(options.file, options.project)
