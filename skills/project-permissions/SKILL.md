@@ -1,15 +1,19 @@
 ---
 name: project-permissions
-description: Review whether a project's Claude Code permissions are too open or too strict, recommend what suits that type of project, and suggest rules as a JSON file for Claude Permission Manager. Also give a quick summary report of the permissions in each of the user's projects. Also catch up after permissions changed: compare an exported permissions summary with the old rules and brief the agent working there. Use this whenever the user wonders what Claude should be allowed to read, edit or run in a project, for example "are our permissions too permissive?", "Claude keeps asking me", "best practices for this type of project", "suggest permissions", "lock Claude down to this repo", "stop Claude touching my secrets", "summarize permissions for all my projects"; or hands over a *.permissions-summary.json, or says "I changed the permissions", "I moved the temp folder", "use the new folders", "here is the export, update yourself". Not for changing settings files directly, or explaining a single permission prompt.
+description: Review whether a project's Claude Code permissions are too open or too strict, and suggest rules as a JSON file for Claude Permission Manager. Also: act as broker when an agent cannot do its task because of permissions, ask the user in a window and report back; summarize the permissions of all projects; catch up after permissions changed. Use this whenever a needed command, file or folder is blocked or keeps asking, an agent asks for more access, or the user wonders what Claude should be allowed to do, for example "are our permissions too permissive?", "Claude keeps asking me", "the agent can't write there", "best practices for this type of project", "lock Claude down to this repo", "stop Claude touching my secrets", "summarize permissions for all my projects"; or hands over a *.permissions-summary.json, or says "I changed the permissions", "use the new folders", "here is the export, update yourself". Not for ordinary permission prompts that the user can simply answer.
 ---
 
 # Project permissions
 
 Tell the user whether their permissions fit one project, and suggest a small, well-supported set of rules. The script gathers evidence and checks the result. You decide.
 
-The user reviews and applies everything in Claude Permission Manager. So write only the one JSON file: never change a `settings.json` or `settings.local.json` as part of this skill. If the user asks you to "just apply it", explain how to import it.
+The user reviews and applies everything in Claude Permission Manager. So write only the one JSON file: never edit a `settings.json` or `settings.local.json` yourself. If the user asks you to "just apply it", explain how to import it.
 
-There are three jobs:
+There is one exception: when an agent needs access for its task, a script can save what the user allows in its own window. You still never write the file, and never decide for the user.
+
+There are four jobs:
+
+- **Pass on a request for access**: an agent, perhaps you, is stopped by a permission. Read `references/requests.md` in this skill's folder and follow it instead of the steps below.
 
 - **Summarize several projects**: the user wants a quick overview, not advice about one project. Go to "When the user wants an overview of all projects".
 - **Judge or suggest permissions**: follow "What the user is asking" and "Steps".
