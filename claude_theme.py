@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import sys
 import tkinter as tk
 
 from tkinter import scrolledtext, ttk
@@ -15,7 +16,10 @@ if os.name == "nt":
     UI_FONT, MONO_FONT = "Segoe UI", "Consolas"
     MINIMUM_SIZE = (1040, 740)
 else:
-    UI_FONT, MONO_FONT = "DejaVu Sans", "DejaVu Sans Mono"
+    if sys.platform == "darwin":
+        UI_FONT, MONO_FONT = "Helvetica Neue", "Menlo"
+    else:
+        UI_FONT, MONO_FONT = "DejaVu Sans", "DejaVu Sans Mono"
 
     # The usual fonts are wider and taller than on Windows.
     MINIMUM_SIZE = (1240, 800)
@@ -309,13 +313,17 @@ def style_widgets(widget, palette):
 
     elif isinstance(widget, ttk.Combobox):
         popup = widget.tk.call("ttk::combobox::PopdownWindow", widget)
-        widget.tk.call(
-            f"{popup}.f.l", "configure",
-            "-background", palette["field"],
-            "-foreground", palette["text"],
-            "-selectbackground", palette["selected"],
-            "-selectforeground", palette["selected_text"]
-        )
+        choices = f"{popup}.f.l"
+
+        # Tk 9 on macOS opens a native menu, which has no list to color.
+        if int(widget.tk.call("winfo", "exists", choices)):
+            widget.tk.call(
+                choices, "configure",
+                "-background", palette["field"],
+                "-foreground", palette["text"],
+                "-selectbackground", palette["selected"],
+                "-selectforeground", palette["selected_text"]
+            )
 
     if isinstance(widget, (tk.Text, ttk.Treeview)):
         for tag, color in TAG_COLORS.items():

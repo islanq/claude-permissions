@@ -42,6 +42,14 @@ class Themes(AppTestCase):
             {"theme": "System", "rule_colors": "Rows"}
         )
 
+    def test_dropdowns_without_a_tk_list_are_left_alone(self):
+        # As in Tk 9 on macOS, which opens a native menu instead.
+        app = self.open_app()
+        popup = app.tk.call("ttk::combobox::PopdownWindow", app.scope_box)
+        app.tk.call("destroy", f"{popup}.f.l")
+
+        app.set_theme("Dark")
+
     def test_windows_opened_in_dark_mode_are_dark(self):
         app = self.open_app()
         app.set_theme("Dark")

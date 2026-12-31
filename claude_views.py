@@ -524,13 +524,19 @@ class ReviewDialog(tk.Toplevel):
 
         ttk.Label(bar, textvariable=self.count).pack(side="left")
 
+        # macOS ignores button backgrounds, so white text would be unreadable.
+        native = self.tk.call("tk", "windowingsystem") == "aqua"
+        colors = {} if native else {
+            "background": "#16803C",
+            "foreground": "white",
+            "activebackground": "#116530",
+            "activeforeground": "white"
+        }
+
         self.save_button = tk.Button(
             bar,
             command=self.save,
-            background="#16803C",
-            foreground="white",
-            activebackground="#116530",
-            activeforeground="white",
+            **colors,
             font=(UI_FONT, 10, "bold"),
             relief="flat",
             cursor="hand2",
