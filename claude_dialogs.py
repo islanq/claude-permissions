@@ -6,7 +6,10 @@ import webbrowser
 
 from tkinter import filedialog, messagebox, ttk
 
-from claude_help import TOPICS
+import claude_theme
+
+from claude_diagrams import DIAGRAMS
+from claude_help import SOURCES, TOPICS, parse_line
 from claude_rules import (
     MODE, additional_directories, change_setting,
     directory_key, general_settings
@@ -14,6 +17,10 @@ from claude_rules import (
 from claude_settings import DIRECTORY_DOCS, MODE_DOCS, MODES, OPTIONS
 from claude_theme import UI_FONT, ScrolledText, primary_button
 from claude_views import doc_link, make_modal
+
+
+# Fits the help window at its smallest.
+DIAGRAM_WIDTH = 540
 
 
 class HelpView(ttk.Frame):
@@ -31,9 +38,13 @@ class HelpView(ttk.Frame):
         for topic in TOPICS:
             self.topics.insert("", "end", iid=topic.title, text=topic.title)
 
-        self.links = ttk.Frame(self)
-        self.links.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Label(
+            self, style="Muted.TLabel", wraplength=580, text="Links open the "
+            "official Claude Code docs behind a statement. Text without one "
+            "is about this app, or our advice."
+        ).pack(side="bottom", anchor="w", pady=(8, 0))
 
+        self.palette = claude_theme.LIGHT
         self.text = ScrolledText(
             self, font=(UI_FONT, 10), wrap="word", padx=18, pady=12,
             state="disabled"
@@ -43,8 +54,17 @@ class HelpView(ttk.Frame):
         )
         self.text.pack(fill="both", expand=True)
 
+        # Links and diagrams keep their distance from the text around them.
+        self.text.tag_configure("diagram", spacing1=8, spacing3=10)
+        self.text.configure(spacing3=4)
+
         self.topics.bind("<<TreeviewSelect>>", self.show_selected)
         self.show(TOPICS[0].title)
+
+    def recolor(self, palette):
+        """Remember the colors for diagrams that are drawn later."""
+
+        self.palette = palette
 
     def show(self, title):
         self.topics.selection_set(title)
@@ -64,24 +84,39 @@ class HelpView(ttk.Frame):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
 
-        for line in topic.text.strip().splitlines():
-            heading = line.startswith("# ")
-            self.text.insert(
-                "end", line.removeprefix("# ") + "\n",
-                ("heading",) if heading else ()
-            )
+        for line in map(parse_line, topic.text.strip().splitlines()):
+            if line.diagram:
+                self.embed(DIAGRAMS[line.diagram](
+                    self.text, self.palette, DIAGRAM_WIDTH
+                ))
+                self.text.tag_add("diagram", "end-1c linestart", "end-1c")
+            else:
+                self.text.insert(
+                    "end", line.text, ("heading",) if line.heading else ()
+                )
+
+            for key in line.sources:
+                self.text.insert("end", "  ")
+                self.embed(doc_link(
+                    self.text, *SOURCES[key], style="Page.Link.TButton"
+                ))
+
+            self.text.insert("end", "\n")
 
         self.text.configure(state="disabled")
 
-        for child in self.links.winfo_children():
-            child.destroy()
+    def embed(self, widget):
+        """Add a widget to the text, without stopping the mouse wheel."""
 
-        ttk.Label(
-            self.links, text="Claude Code docs:", style="Muted.TLabel"
-        ).pack(side="left")
+        self.text.window_create("end", window=widget, align="bottom")
 
-        for title, url in topic.links:
-            doc_link(self.links, title, url).pack(side="left", padx=(8, 0))
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(event, self.scroll)
+
+    def scroll(self, event):
+        up = event.delta > 0 or event.num == 4
+        self.text.yview_scroll(-3 if up else 3, "units")
+        return "break"
 
 
 class HelpWindow(tk.Toplevel):
@@ -90,8 +125,8 @@ class HelpWindow(tk.Toplevel):
         super().__init__(parent)
 
         self.title("Help")
-        self.geometry("900x620")
-        self.minsize(700, 420)
+        self.geometry("960x680")
+        self.minsize(880, 420)
         self.transient(parent)
 
         self.view = HelpView(self)

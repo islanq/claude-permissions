@@ -17,6 +17,7 @@ import claude_theme
 from claude_dialogs import GeneralSettingsDialog, HelpView, HelpWindow
 from claude_help import DOCS_MENU, TOPICS
 from claude_import import check_locations, merge_import, read_import
+from claude_menus import MenuBar
 from claude_rules import (
     BLOCK_READS,
     DIRECTORIES,
@@ -217,11 +218,10 @@ class PermissionManager(tk.Tk):
         self.apply_rule_colors()
 
     def create_menu(self):
-        # The native Windows menu bar cannot be dark, so use buttons.
-        bar = ttk.Frame(self, padding=(10, 4, 10, 0))
+        bar = self.menu_bar = MenuBar(self)
         bar.pack(fill="x")
 
-        file_menu = self.add_menu(bar, "File")
+        file_menu = bar.add("File")
         file_menu.add_command(
             label="Open project...",
             command=self.open_project
@@ -246,9 +246,7 @@ class PermissionManager(tk.Tk):
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.destroy)
 
-        permissions = self.permissions_menu = self.add_menu(
-            bar, "Permissions"
-        )
+        permissions = self.permissions_menu = bar.add("Permissions")
         permissions.add_command(
             label="Current permissions",
             command=lambda: self.tabs.select(1)
@@ -263,7 +261,7 @@ class PermissionManager(tk.Tk):
             command=self.apply_recommended_access
         )
 
-        settings = self.add_menu(bar, "Settings")
+        settings = bar.add("Settings")
         settings.add_command(
             label="General Claude settings...",
             command=self.open_general_settings
@@ -279,7 +277,7 @@ class PermissionManager(tk.Tk):
                 label=label, command=lambda url=url: webbrowser.open(url)
             )
 
-        view = self.add_menu(bar, "View")
+        view = bar.add("View")
 
         for theme in claude_theme.THEMES:
             view.add_radiobutton(
@@ -302,7 +300,7 @@ class PermissionManager(tk.Tk):
                 command=lambda choice=choice: self.set_rule_colors(choice)
             )
 
-        help_menu = self.add_menu(bar, "Help")
+        help_menu = bar.add("Help")
 
         for topic in TOPICS:
             help_menu.add_command(
@@ -323,15 +321,6 @@ class PermissionManager(tk.Tk):
         self.bind("<Control-o>", lambda event: self.open_project())
         self.bind("<Control-f>", lambda event: self.search_rules())
         self.bind("<F5>", lambda event: self.reload_settings())
-
-    @staticmethod
-    def add_menu(bar, label):
-        button = ttk.Menubutton(bar, text=label)
-        button.pack(side="left")
-
-        menu = tk.Menu(button, tearoff=False)
-        button.configure(menu=menu)
-        return menu
 
     def create_layout(self):
         header = ttk.Frame(self, padding=15)

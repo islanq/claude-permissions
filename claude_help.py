@@ -1,22 +1,128 @@
-"""Help texts, with links to the official Claude Code documentation."""
+"""Help texts, with links to the official Claude Code documentation.
+
+Each line of a topic is a paragraph, with this markup:
+
+    # Title             a heading
+    [diagram: name]     a diagram from claude_diagrams.py
+    Text. [[key]]       a link to the section in SOURCES that says so
+
+Give every fact about Claude Code a source. Text about this app, or our own
+advice, has none, so that readers can tell the two apart.
+"""
+
+import re
 
 from collections import namedtuple
 
-from claude_settings import DIRECTORY_DOCS, DOCS, MODES
+from claude_settings import DOCS, MODES
 
 
-# "text" has a heading on each line that starts with "# ".
-Topic = namedtuple("Topic", "title text links")
-
-PERMISSION_DOCS = DOCS + "permissions"
-SETTINGS_DOCS = DOCS + "settings"
+Topic = namedtuple("Topic", "title text")
+Line = namedtuple("Line", "text heading diagram sources")
 
 DOCS_MENU = (
-    ("Permissions documentation", PERMISSION_DOCS),
+    ("Permissions documentation", DOCS + "permissions"),
     ("Permission modes documentation", DOCS + "permission-modes"),
-    ("Settings files documentation", SETTINGS_DOCS),
+    ("Settings files documentation", DOCS + "settings"),
     ("All settings documentation", DOCS + "settings-reference"),
 )
+
+# The sections that support the texts, as {key: (title, address)}.
+SOURCES = {
+    key: (title, DOCS + address) for key, title, address in (
+        ("system", "Permission system", "permissions#permission-system"),
+        ("rules", "Manage permissions", "permissions#manage-permissions"),
+        ("syntax", "Rule syntax", "permissions#permission-rule-syntax"),
+        ("wildcards", "Wildcards", "permissions#wildcard-patterns"),
+        ("paths", "Read and Edit rules", "permissions#read-and-edit"),
+        ("hooks", "Rules, hooks and mods",
+         "permissions#precedence-among-rules-hooks-and-mods"),
+        ("directories", "Working directories",
+         "permissions#working-directories"),
+        ("mcp", "Files and MCP servers",
+         "permissions#limit-file-access-through-mcp-servers"),
+        ("sandbox-rules", "Permissions and sandboxing",
+         "permissions#how-permissions-interact-with-sandboxing"),
+        ("trust", "Trusting a folder",
+         "permissions#project-allow-rules-and-workspace-trust"),
+        ("local-trust", "Trust for personal settings",
+         "permissions#when-your-local-settings-file-needs-trust"),
+
+        ("modes", "Permission modes", "permission-modes#available-modes"),
+        ("start-mode", "Mode of a new session",
+         "permission-modes#which-mode-a-session-starts-in"),
+        ("switch-mode", "Switch modes",
+         "permission-modes#switch-permission-modes"),
+        ("mode-acceptEdits", "Accept edits mode",
+         "permission-modes#auto-approve-file-edits-with-acceptedits-mode"),
+        ("mode-plan", "Plan mode",
+         "permission-modes#analyze-before-you-edit-with-plan-mode"),
+        ("mode-auto", "Auto mode",
+         "permission-modes#eliminate-prompts-with-auto-mode"),
+        ("mode-dontAsk", "Don't ask mode",
+         "permission-modes#allow-only-pre-approved-tools-with-dontask-mode"),
+        ("mode-bypassPermissions", "Bypass mode",
+         "permission-modes#skip-all-checks-with-bypasspermissions-mode"),
+
+        ("files", "Settings files",
+         "settings#compare-the-scope-of-each-settings-file"),
+        ("reload", "When edits take effect",
+         "settings#when-edits-take-effect"),
+        ("session", "Settings for one session",
+         "settings#change-a-setting-for-one-session"),
+        ("precedence", "Settings precedence",
+         "settings#settings-precedence"),
+        ("merge", "Lists merge",
+         "settings#lists-merge-instead-of-overriding"),
+        ("exceptions", "Exceptions for organizations",
+         "settings#exceptions-to-managed-settings-precedence"),
+        ("check", "What your organization enforces",
+         "settings#check-what-your-organization-enforces"),
+
+        ("managed-only", "Only managed rules",
+         "settings-reference#allowmanagedpermissionrulesonly"),
+        ("block-reads", "Block reads",
+         "settings-reference#permissions-blockreadsoutsideworkingdirectories"),
+        ("block-writes", "Block writes",
+         "settings-reference#permissions-blockwritesoutsideworkingdirectories"
+         ),
+        ("open-folder", "Let one folder through",
+         "settings-reference#let-one-directory-through-the-read-or-write-block"
+         ),
+        ("default-mode", "defaultMode",
+         "settings-reference#permissions-defaultmode"),
+        ("no-bypass", "Block Bypass mode",
+         "settings-reference#permissions-disablebypasspermissionsmode"),
+        ("no-auto", "Block Auto mode", "settings-reference#disableautomode"),
+
+        ("developer", "What a developer can change",
+         "managed-settings#what-a-developer-can-change"),
+        ("claude-folder", "The .claude folder",
+         "claude-directory#explore-the-directory"),
+        ("sandbox", "What the sandbox covers",
+         "sandboxing#commands-that-bash-sandboxing-covers"),
+    )
+}
+
+
+def parse_line(line):
+    """Split a line of a topic into its text and its markup."""
+
+    diagram = re.fullmatch(r"\[diagram: (\w+)\]", line)
+
+    if diagram:
+        return Line("", False, diagram[1], [])
+
+    return Line(
+        re.sub(r"\s*\[\[[^]]+\]\]", "", line).removeprefix("# "),
+        line.startswith("# "), None, re.findall(r"\[\[([^]]+)\]\]", line)
+    )
+
+
+def mode_text(name, mode):
+    source = "modes" if name == "default" else f"mode-{name}"
+    return f"# {mode.name}\n{mode.text} [[{source}]]"
+
 
 TOPICS = (
     Topic("Getting started", """
@@ -25,6 +131,8 @@ TOPICS = (
 2. Choose what applies to "Read files" and "Edit files".
 3. Click "Review and apply permissions" and check each line.
 4. Save. Start a new Claude session if the change does not show.
+
+Claude Code picks up most changes while it runs. [[reload]]
 
 # One file, or something that is not listed
 "Choose files..." picks single files. "Add path..." takes a typed path, even for a drive that is not connected. Both add the path under "Added paths" and check it. Entries last until you close the app; rules you save from them are permanent.
@@ -37,46 +145,86 @@ When checked, a rule covers everything in the folder at every depth, including f
 
 # Undo
 Before each save, the app keeps a copy of the settings file. The last 10 copies are in .claude/permission-manager-backups in your user folder.
-""", (("How permissions work", PERMISSION_DOCS),)),
+"""),
 
     Topic("What the words mean", """
+This app uses plain words for what the settings files say.
+
 # Permissions
-Read files: open, list and search files.
-Edit files: change, create and delete files with Claude's file tools.
+Read files: open, list and search files. The settings file calls this "Read". [[paths]]
+Edit files: change and create files with Claude's file tools. The settings file calls this "Edit". [[paths]]
 Run commands: run programs in a shell. Other tools appear under their own name.
 
 # Access
-Allowed: Claude does it without asking. The settings file calls this "allow".
-Asks first: Claude asks you each time. The settings file calls this "ask".
-Blocked: Claude cannot do it. The settings file calls this "deny".
-Default: this settings file has no rule, so other rules or the permission mode decide.
-Project only: a general setting keeps Claude's file tools inside the project, apart from files Claude needs.
-Same as project: Claude can use a folder outside the project as if it were part of it.
+Allowed: Claude does it without asking. The settings file calls this "allow". [[rules]]
+Asks first: Claude asks you each time. The settings file calls this "ask". [[rules]]
+Blocked: Claude cannot do it. The settings file calls this "deny". [[rules]]
+Default: this settings file has no rule, so other rules or the permission mode decide. [[modes]]
+Project only: a general setting keeps Claude's file tools inside the project, apart from files Claude needs. [[block-reads]] [[block-writes]]
+Same as project: Claude can use a folder outside the project as if it were part of it. [[directories]]
 
 # Choices
 No change: keeps the rules as they are.
 Default: removes this file's own rule for exactly this item.
 Allow, Ask first, Block: adds a rule.
-""", (("Manage permissions", PERMISSION_DOCS + "#manage-permissions"),)),
+"""),
+
+    Topic("Which settings file wins", """
+The same setting can be in several places. What happens then depends on the kind of setting.
+
+# One value: the highest place wins
+Some settings have a single value, such as the permission mode for new sessions. If several places set it, Claude Code uses the highest of these places. [[precedence]]
+[diagram: places]
+The order comes from the docs. The reasons are our explanation.
+
+Example: your global settings say Manual, and the shared settings of a project say Plan. New terminal sessions in that project start in Plan. To start in Manual there, choose it in your personal settings for that project. [[start-mode]]
+Conversations that the VS Code extension starts do not read the mode from project files. [[default-mode]]
+
+# Rules: all places count together
+Rules that block, ask or allow are lists. Claude Code combines the lists from all places, so no file replaces another. [[merge]]
+Then it checks them in this order, and the first match decides. How specific a rule is does not matter. [[rules]]
+[diagram: rules]
+
+# What can be overridden
+A rule that allows: by a rule that asks first or blocks, in any place. [[rules]]
+A rule that asks first: by a rule that blocks, in any place. [[rules]]
+A single value: by any higher place in the first diagram, or for one session when you start Claude. [[session]]
+The permission mode: by you, during a session, even if your organization chose the mode for new sessions. It can block a mode completely. [[developer]]
+
+# What cannot be overridden
+A rule that blocks. No rule in any place can make an exception. It applies in every permission mode, also in Bypass. To lift it, remove it from the file it is in. [[rules]] [[modes]]
+One exception: in some setups, a mod (an add-on for Claude Code that you install) can approve calls that a rule blocks. [[hooks]]
+Blocking files outside the project. Once any place turns this on, no other place can turn it off. [[block-reads]] [[block-writes]]
+What your organization sets. Nothing in your own files changes it. For a few settings, a stricter value of yours still counts. [[precedence]] [[exceptions]]
+An organization can also decide that only its own rules count. [[managed-only]]
+
+# What has no effect in a project
+Auto and Bypass as the mode for new sessions do not work in shared or personal settings. Set them in global settings. [[default-mode]]
+Shared rules that allow something wait until you trust the folder in Claude Code. Rules that block or ask first apply right away. [[trust]]
+
+# What this app can see
+The app reads global, shared and personal settings. It cannot see what an organization or a single session adds.
+In Claude Code, /permissions lists all rules and the file each one comes from. [[rules]]
+/status shows whether your organization enforces settings. [[check]]
+"""),
 
     Topic("Which rule wins", """
 # Block, then ask, then allow
-If several rules match, a blocking rule always wins. Next comes a rule that asks first, and last a rule that allows. The order in the file does not matter, and neither does how specific a rule is.
+If several rules match, a rule that blocks always wins. Next comes a rule that asks first, and last a rule that allows. How specific a rule is does not matter. [[rules]]
 
 Example: if C:\\ is blocked, a rule that allows C:\\Projects does nothing. Block smaller folders instead.
 
 # All settings files count
-Global, shared and personal rules are combined. A personal rule that allows something cannot undo a global or shared rule that blocks it.
+Global, shared and personal rules are combined. A personal rule that allows something cannot undo a global or shared rule that blocks it. [[merge]] [[rules]]
+The topic "Which settings file wins" explains this with diagrams.
 
 # Reading and editing
-Blocking "Read files" also blocks editing the same place. Blocking "Edit files" does not block reading.
+Blocking "Read files" also blocks editing the same place, except for Jupyter notebooks. To protect those too, also block "Edit files". [[paths]]
+Blocking "Edit files" does not block reading.
 
 # Help with conflicts
 When you save, the app lists rules that would have no effect, and what overrides them. It checks global, shared and personal settings, but not rules set by an organization or for one session.
-""", (
-        ("Manage permissions", PERMISSION_DOCS + "#manage-permissions"),
-        ("Settings precedence", SETTINGS_DOCS + "#settings-precedence"),
-    )),
+"""),
 
     Topic("How rules are written", """
 The app writes these for you. This helps you read "Rule as written".
@@ -85,97 +233,93 @@ The app writes these for you. This helps you read "Rule as written".
 Read(//c/Photos/**): an absolute path, here C:\\Photos and everything in it.
 Read(~/Documents/**): a path in your user folder.
 Read(/src/**): a path in the project. In global settings it starts at the .claude folder instead.
-Read(.env): any file with this name, in the current folder or below it.
+Read(.env): any file with this name, in the current folder or below it. [[paths]]
 
 # Wildcards
 * matches any part of one name, such as *.pdf.
 ** matches folders at every depth.
-A folder that ends in /* covers its subfolders too, just like /**.
+A folder that ends in /* covers its subfolders too, just like /**. [[paths]]
 
 # Without a path
-"Read" or "Edit" alone covers all files.
+"Read" or "Edit" alone covers all files. [[syntax]]
 
 # Commands
-Bash(npm test) covers exactly that command. Bash(git push *) covers it with anything after it.
-""", (
-        ("Rule syntax", PERMISSION_DOCS + "#permission-rule-syntax"),
-        ("Read and Edit rules", PERMISSION_DOCS + "#read-and-edit"),
-    )),
+Bash(npm test) covers exactly that command. Bash(git push *) covers it with anything after it. [[wildcards]]
+"""),
 
     Topic("Settings files", """
 # Global
-.claude/settings.json in your user folder, or in the folder that CLAUDE_CONFIG_DIR names. It applies to all your projects.
+.claude/settings.json in your user folder, or in the folder that CLAUDE_CONFIG_DIR names. It applies to all your projects. [[files]]
 
 # Shared
-.claude/settings.json in the project. It is meant for everyone who works on the project. Its rules that allow something apply only after you trust the folder in Claude Code.
+.claude/settings.json in the project. It is meant for everyone who works on the project. [[files]]
+Its rules that allow something apply only after you trust the folder in Claude Code. [[trust]]
 
 # Personal
-.claude/settings.local.json in the project. It is meant for you alone, on this computer.
+.claude/settings.local.json in the project. It is meant for you alone, on this computer. [[files]]
+If the file is part of the git repository, its rules that allow something also wait until you trust the folder. [[local-trust]]
 
 # Find the file
 "Open settings folder" shows the file for the scope you chose. "View settings JSON" shows its contents.
 
 # When changes apply
-Claude Code picks up most changes while it runs. After you lift a block on files outside the project, restart each session.
-""", (("Settings files", SETTINGS_DOCS),)),
+Claude Code picks up most changes while it runs. After you lift a block on reading files outside the project, restart each session. [[reload]]
+"""),
 
     Topic("Permission modes", "\nThe permission mode decides what happens "
           "when no rule applies. Rules that block something apply in every "
-          "mode.\n\n" + "\n\n".join(
-              f"# {mode.name}\n{mode.text}" for mode in MODES.values()
+          "mode. [[modes]]\n\n" + "\n\n".join(
+              mode_text(name, mode) for name, mode in MODES.items()
           ) + "\n\n# Choose the mode for new sessions\nUse Settings > General "
-          "Claude settings. Auto and Bypass work only in global settings. "
-          "During a session, Shift+Tab switches the mode.\n",
-          (("Permission modes", DOCS + "permission-modes"),)),
+          "Claude settings.\nAuto and Bypass do not work in shared or "
+          "personal settings, so set them in global settings. "
+          "[[default-mode]]\nDuring a session in a terminal, Shift+Tab "
+          "switches the mode. [[switch-mode]]\n"),
 
     Topic("General Claude settings", """
 Settings > General Claude settings changes options that are not tied to one file or folder. You see each change before it is saved.
 
 # Block reading or editing outside the project
-Keeps Claude's file tools inside the project, whatever the other rules allow. Claude can still use the files it needs, such as your skills.
+Keeps Claude's file tools inside the project, whatever the other rules allow. Claude can still use the files it needs, such as your skills. [[block-reads]] [[block-writes]]
 
 # Additional folders
-Lets Claude use folders outside the project like the project itself. While the blocks above are on, only this opens another folder; a rule that allows it does not. Folders listed only in shared settings do not count for the blocks.
+Lets Claude use folders outside the project like the project itself. [[directories]]
+While the blocks above are on, only this opens another folder; a rule that allows it does not. For that, list the folder in global settings. [[open-folder]]
 
 # Permission mode for new sessions
 See the Permission modes topic.
 
 # Block the Bypass or Auto mode
-Makes sure that no session skips the checks or lets a second model approve actions for you.
+Makes sure that no session skips the checks or lets a second model approve actions for you. [[no-bypass]] [[no-auto]]
 
 # Sandbox
-Limits what Bash commands can reach. It does not work directly on Windows.
-""", (
-        ("Working directories", PERMISSION_DOCS + "#working-directories"),
-        ("Additional folders", DIRECTORY_DOCS),
-        ("All settings", DOCS + "settings-reference"),
-    )),
+Limits what Bash commands can reach. It does not work directly on Windows. [[sandbox]]
+"""),
 
     Topic("Claude's own files", """
-Claude reads skills, memory, plans and saved results from the .claude folder in your user folder. Blocking the whole drive or your user folder stops them from working, and a rule that allows them cannot make an exception.
+Claude reads skills, memory, plans and saved results from the .claude folder in your user folder. [[claude-folder]]
+Blocking the whole drive or your user folder stops them from working. A rule that allows them cannot make an exception. [[rules]]
 
 # What to do instead
-Permissions > Apply recommended Claude access replaces such rules in the global settings with one setting. It keeps file reads inside the project, except for files Claude needs. Your login, account details and SSH keys stay blocked by name.
+Permissions > Apply recommended Claude access replaces such rules in the global settings with one setting. Your login, account details and SSH keys stay blocked by name.
+The setting keeps file reads inside the project, except for files Claude needs. [[block-reads]]
 
 You can remove the setting later in the Current permissions tab.
-""", (("What is in the .claude folder", DOCS + "claude-directory"),)),
+"""),
 
     Topic("What rules do not cover", """
 # Shell commands
-Rules for files cover Claude's file tools and file commands that Claude Code recognizes, such as cat. A script or program that Claude runs can still open a blocked file. To limit commands as well, use the sandbox.
+Rules for files cover Claude's file tools and file commands that Claude Code recognizes, such as cat. A script or program that Claude runs can still open a blocked file. [[paths]]
+To limit commands as well, use the sandbox. [[sandbox-rules]]
 
 # Other tools
-Connected tools (MCP servers) can reach files in their own way.
+Connected tools (MCP servers) can reach files in their own way. [[mcp]]
 
 # Rules this app does not show
-An organization or a single session can add more rules.
+An organization or a single session can add more rules. [[precedence]]
 
 Do not rely on rules alone to protect secrets from programs you let Claude run.
-""", (
-        ("Permissions and sandboxing",
-         PERMISSION_DOCS + "#how-permissions-interact-with-sandboxing"),
-        ("Sandboxing", DOCS + "sandboxing"),
-    )),
+"""),
 
     Topic("Import project permissions", """
 File > Import project permissions adds suggested rules for one project from a JSON file. The project-permissions skill can make such a file: ask Claude to suggest permissions for a project folder.
@@ -191,6 +335,9 @@ You can also ask it to look at the rules you have. For example: "This is our pro
 # Limits
 A file can only cover the project's own files, additional folders, and what to ask about or block. It cannot allow commands, and it never loosens a rule you already have.
 
-The rules go into the settings scope that is open: Personal for you alone, or Shared for everyone on the project.
-""", (("Project settings", SETTINGS_DOCS),)),
+The rules go into the settings scope that is open: Personal for you alone, or Shared for everyone on the project. [[files]]
+
+# Commands you want to allow
+In Claude Code, choose "Yes, and don't ask again" when it asks to run a command. It then saves a rule for that command. [[system]]
+"""),
 )

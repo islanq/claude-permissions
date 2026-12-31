@@ -42,9 +42,9 @@ def count_of(number, noun):
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-def doc_link(parent, title, url):
+def doc_link(parent, title, url, style="Link.TButton"):
     return ttk.Button(
-        parent, text=title, style="Link.TButton", cursor="hand2",
+        parent, text=title, style=style, cursor="hand2",
         command=lambda: webbrowser.open(url)
     )
 

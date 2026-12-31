@@ -38,7 +38,7 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 - **Choose files...** and **Add path...** set permissions for single files, or for a drive that is not connected.
 - **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
 - **File > Import project permissions...** opens suggestions for one project, made by the skill below.
-- **Help** (F1) explains the rules in plain words, with links to the official docs.
+- **Help** (F1) explains the rules in plain words, with a link to the official docs beside each fact.
 
 ![The list of current permissions, grouped by drive](docs/images/permissions.png)
 
@@ -50,7 +50,7 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 | Personal | `.claude/settings.local.json` in the project | You, in this project |
 | Shared | `.claude/settings.json` in the project | Everyone who works on the project |
 
-**Blocked** wins over **Asks first**, and **Asks first** wins over **Allowed**, whichever file they are in.
+The app's help has diagrams of which file wins, and why. In short: **Blocked** wins over **Asks first**, and **Asks first** wins over **Allowed**, whichever file they are in.
 
 ### What keeps your settings safe
 
@@ -101,7 +101,9 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_permissions.py`, `claude_drives.py`, `claude_filetypes.py` | The main window: basics, then drives and scopes, then file types |
 | `claude_views.py`, `claude_dialogs.py` | Lists, the review window and other dialogs |
 | `claude_theme.py`, `claude_icons.py` | Colors for light and dark, and the icons, which are drawn in code |
-| `claude_help.py`, `claude_import.py` | Help texts, and reading project files |
+| `claude_menus.py` | The menu bar |
+| `claude_help.py`, `claude_diagrams.py` | Help texts with their sources, and the diagrams in them |
+| `claude_import.py` | Reading project files |
 | `skills/project-permissions/` | The skill, its script and its advice per type of project |
 
 To change a color, edit `LIGHT` and `DARK` in `claude_theme.py`. A test checks that text stays readable. To change a word everywhere, edit `claude_settings.py`.

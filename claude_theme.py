@@ -179,11 +179,12 @@ def apply_theme(root, palette):
     )
     style.map("Link.TButton", foreground=[("active", palette["text"])])
 
-    if not native:
-        style.configure("Link.TButton", background=palette["window"])
-        style.map(
-            "Link.TButton", background=[("active", palette["window"])]
-        )
+    # "Page" links are inside a text, which has its own background.
+    for name, color in (
+        ("Link.TButton", "window"), ("Page.Link.TButton", "field")
+    ):
+        style.configure(name, background=palette[color])
+        style.map(name, background=[("active", palette[color])])
 
     style.configure("Line.TFrame", background=palette["border"])
     style.configure("Muted.TLabel", foreground=palette["muted"])
@@ -408,7 +409,11 @@ def _style_clam(style, palette):
 def style_widgets(widget, palette):
     """Colour the classic Tk widgets that ttk styles do not reach."""
 
-    if isinstance(widget, (tk.Tk, tk.Toplevel)):
+    # Some widgets do this themselves, such as diagrams.
+    if hasattr(widget, "recolor"):
+        widget.recolor(palette)
+
+    elif isinstance(widget, (tk.Tk, tk.Toplevel)):
         widget.configure(background=palette["window"])
         _style_title_bar(widget, palette["dark"])
 
