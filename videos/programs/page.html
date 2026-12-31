@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>Can a program get past my rules?</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 661" id="stage"></svg>
+<script>
+const program = (x, y) => `<g transform="translate(${x} ${y})" stroke="var(--ink)" stroke-width="4"><circle cx="-34" cy="-14" r="14" fill="#555"/><circle cx="34" cy="-14" r="14" fill="#555"/>
+  <rect x="-66" y="-128" width="132" height="104" rx="6" fill="#8b8f99"/><rect x="-50" y="-112" width="100" height="66" fill="var(--ink)"/>
+  <path d="M-34-96L-18-80L-34-64M-6-62H20" fill="none" stroke="#7fe0a4" stroke-width="6"/></g>`;
+const wall = () => { let s = ""; for (let r = 0; r < 11; r++) for (let c = 0; c < 2; c++) { const w = c === (r % 2) ? 34 : 68, x = 596 + (c ? (r % 2 ? 68 : 34) : 0); s += `<rect x="${x}" y="${560 - (r + 1) * 32}" width="${w}" height="32" fill="#c0694f" stroke="var(--ink)" stroke-width="3"/>`; } return s; };
+$("stage").innerHTML = `
+${part("stays-walls", floor() + door(800, 220, 200, 340, "secret") + `<text class="label" x="900" y="600">private</text>`)}
+${part("stays-walls", sign("red", 900, 330))}
+${part("stays-walls", robot(230, 560, 1.15))}
+${part("runs-why", `<g id="program" class="moves">${program(410, 558)}</g><text class="label" x="410" y="600" id="tag">a program</text>`)}
+${part("why", `<text class="label" x="450" y="130" style="font-size:32px">Rules cover Claude's own file tools,</text><text class="label" x="450" y="176" style="font-size:32px">and file commands it recognizes.</text>`)}
+${part("walls", program(450, 558) + wall())}
+${title("walls", "A sandbox: walls, not signs", 110)}
+${part("app-secrets", `<rect width="1280" height="661" fill="var(--paper)"/>` + appShots([]) + dialog("1-general", 774, 685, 1))}
+${finale("Signs are for Claude.", "Walls are for programs.")}`;
+play(["stays", "runs", "why", "walls", "app", "secrets", "end"], {
+  runs: () => { setTimeout(() => open("secret"), 2300); setTimeout(() => move("program", 490), 2400); setTimeout(() => $("tag").style.opacity = 0, 2300); },
+  walls: () => open("secret", false),
+  app: () => picture("1-general"),
+});
+go("stays");
+</script>

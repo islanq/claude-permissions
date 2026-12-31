@@ -4,6 +4,7 @@ Each line of a topic is a paragraph, with this markup:
 
     # Title             a heading
     [diagram: name]     a diagram from claude_diagrams.py
+    [video: name]       a link to the video in VIDEOS
     Text. [[key]]       a link to the section in SOURCES that says so
 
 Give every fact about Claude Code a source. Text about this app, or our own
@@ -18,7 +19,24 @@ from claude_settings import DOCS, MODES
 
 
 Topic = namedtuple("Topic", "title text")
-Line = namedtuple("Line", "text heading diagram sources")
+Line = namedtuple("Line", "text heading diagram video sources")
+Video = namedtuple("Video", "title length url")
+
+# Each is made from the folder in videos/ with the same name.
+VIDEOS = {
+    name: Video(title, length, "https://github.com/islanq/claude-permissions/"
+                f"releases/download/help-videos/{name}.mp4")
+    for name, title, length in (
+        ("who-is-it-for", "Who is this rule for?", "0:52"),
+        ("ignored-allow", "Why is my \"allow\" ignored?", "0:31"),
+        ("look-dont-touch", "Look, but don't touch", "0:26"),
+        ("no-rule", "What if there's no rule?", "0:34"),
+        ("colors", "What do the colors mean?", "0:29"),
+        ("locked-out", "I locked everything and Claude broke", "0:31"),
+        ("programs", "Can a program get past my rules?", "0:33"),
+        ("mistake", "I made a mistake", "0:28"),
+    )
+}
 
 DOCS_MENU = (
     ("Permissions documentation", DOCS + "permissions"),
@@ -113,14 +131,17 @@ SOURCES = {
 def parse_line(line):
     """Split a line of a topic into its text and its markup."""
 
-    diagram = re.fullmatch(r"\[diagram: (\w+)\]", line)
+    extra = re.fullmatch(r"\[(diagram|video): ([\w-]+)\]", line)
 
-    if diagram:
-        return Line("", False, diagram[1], [])
+    if extra:
+        kind, name = extra.groups()
+        return Line("", False, name if kind == "diagram" else None,
+                    name if kind == "video" else None, [])
 
     return Line(
         re.sub(r"\s*\[\[[^]]+\]\]", "", line).removeprefix("# "),
-        line.startswith("# "), None, re.findall(r"\[\[([^]]+)\]\]", line)
+        line.startswith("# "), None, None,
+        re.findall(r"\[\[([^]]+)\]\]", line)
     )
 
 
@@ -153,6 +174,7 @@ The colors in the list show it at a glance. Select a row to see which rule decid
 When checked, a rule covers everything in the folder at every depth, including files added later. When unchecked, each file directly inside the folder gets its own rule, and files added later are not covered.
 
 # Undo
+[video: mistake]
 Before each save, the app keeps a copy of the settings file. The last 10 copies are in .claude/permission-manager-backups in your user folder.
 """),
 
@@ -179,6 +201,7 @@ Allow, Ask first, Block: adds a rule.
 """),
 
     Topic("Colors in the file tree", """
+[video: colors]
 The tree shows what your saved rules do, before you click anything. It combines global, shared and personal settings.
 Red: blocked. Amber: asks first. Green: allowed. Without a color, no rule covers the whole item, so the permission mode decides. [[rules]] [[modes]]
 
@@ -236,6 +259,7 @@ In Claude Code, /permissions lists all rules and the file each one comes from. [
 
     Topic("Which rule wins", """
 # Block, then ask, then allow
+[video: ignored-allow]
 If several rules match, a rule that blocks always wins. Next comes a rule that asks first, and last a rule that allows. How specific a rule is does not matter. [[rules]]
 
 Example: if C:\\ is blocked, a rule that allows C:\\Projects does nothing. Block smaller folders instead.
@@ -245,6 +269,7 @@ Global, shared and personal rules are combined. A personal rule that allows some
 The topic "Which settings file wins" explains this with diagrams.
 
 # Reading and editing
+[video: look-dont-touch]
 Blocking "Read files" also blocks editing the same place, except for Jupyter notebooks. To protect those too, also block "Edit files". [[paths]]
 Blocking "Edit files" does not block reading.
 
@@ -306,6 +331,8 @@ Bash(npm test) covers exactly that command. Bash(git push *) covers it with anyt
 """),
 
     Topic("Settings files", """
+[video: who-is-it-for]
+
 # Global
 .claude/settings.json in your user folder, or in the folder that CLAUDE_CONFIG_DIR names. It applies to all your projects. [[files]]
 
@@ -335,9 +362,10 @@ Applies when Claude starts: Claude is not running.
 It finds programs named "claude", and the one that has been running longest decides. Changes made outside this app count too, but only for your own saves does the app know that a restart is needed.
 """),
 
-    Topic("Permission modes", "\nThe permission mode decides what happens "
-          "when no rule applies. Rules that block something apply in every "
-          "mode. [[modes]]\n\n" + "\n\n".join(
+    Topic("Permission modes", "\n[video: no-rule]\n"
+          "The permission mode decides what happens when no rule applies. "
+          "Rules that block something apply in every mode. "
+          "[[modes]]\n\n" + "\n\n".join(
               mode_text(name, mode) for name, mode in MODES.items()
           ) + "\n\n# Choose the mode for new sessions\nUse Settings > General "
           "Claude settings.\nAuto and Bypass do not work in shared or "
@@ -366,6 +394,7 @@ Limits what Bash commands can reach. It does not work directly on Windows. [[san
 """),
 
     Topic("Claude's own files", """
+[video: locked-out]
 Claude reads skills, memory, plans and saved results from the .claude folder in your user folder. [[claude-folder]]
 Blocking the whole drive or your user folder stops them from working. A rule that allows them cannot make an exception. [[rules]]
 
@@ -377,6 +406,8 @@ You can remove the setting later in the Current permissions tab.
 """),
 
     Topic("What rules do not cover", """
+[video: programs]
+
 # Shell commands
 Rules for files cover Claude's file tools and file commands that Claude Code recognizes, such as cat. A script or program that Claude runs can still open a blocked file. [[paths]]
 To limit commands as well, use the sandbox. [[sandbox-rules]]

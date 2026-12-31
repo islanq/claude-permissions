@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><title>Who is this rule for?</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 660" id="stage"></svg>
+<script>
+const home = (x, id) => `<rect x="${x}" y="190" width="370" height="370" fill="var(--wall)" stroke="var(--ink)" stroke-width="5"/>
+  <path d="M${x - 34} 192L${x + 185} 70L${x + 404} 192Z" fill="#b8573f" stroke="var(--ink)" stroke-width="5"/>`
+  + door(x + 175, 270, 160, 290, id) + `<text class="label" x="${x + 255}" y="244">private</text>`;
+const answer = (x, name, who, where, people) => `<g transform="translate(${x} 0)">
+  <text class="title" y="180">${name}</text><g transform="translate(0 420) scale(.95)">${people}</g>
+  <text class="label" y="500">${who}</text><text class="note" y="534">${where}</text></g>`;
+const you = x => person(x, 0, "#d98a3d", ""), mate = (x, c) => person(x, 0, c, "");
+
+$("stage").innerHTML = `
+${part("sam-personal", floor() + home(110, "sam-door") + person(210, 560, "#d98a3d", "Sam"))}
+${part("sam-personal", sign("red", 365, 340, .88), "drop")}
+${part("mate-personal", home(760, "mate-door"))}
+${part("mate-personal", `<g id="visitor" class="moves">${robot(700, 560, .8)}</g>` + person(860, 560, "#7a6bb0", "Maya, on the same project"))}
+${part("personal", `<g transform="translate(365 412)"><rect x="-78" width="156" height="42" rx="6" fill="#fff" stroke="var(--ink)" stroke-width="3"/><text class="label" y="30" style="font-size:22px">Only Sam's</text></g>`, "drop")}
+
+${part("three-global", `<text class="title" x="640" y="84">Who is this rule for?</text>`)}
+${[["three", 230], ["three-just", 640], ["three-team", 1050]].map(([steps, x]) =>
+  part(steps, `<circle cx="${x}" cy="330" r="92" fill="none" stroke="var(--quiet)" stroke-width="4" stroke-dasharray="2 14" stroke-linecap="round"/><text x="${x}" y="362" style="font-size:92px;font-weight:700;fill:var(--quiet)">?</text>`)).join("")}
+${part("just-global", answer(230, "Personal", "Just you", "in this project", you(0)))}
+${part("team-global", answer(640, "Shared", "Everyone", "on this project", you(-84) + mate(0, "#7a6bb0") + mate(84, "#4f8f74")))}
+${part("global", answer(1050, "Global", "Just you", "in all your projects", you(0)))}
+
+${part("menu-save", appShots(["1-personal", "2-menu", "3-shared", "4-checked", "5-choices", "6-block"]))}
+${part("save", `<rect width="1280" height="660" fill="#0008"/><image id="7-review" href="7-review.png" x="234" y="12" width="812" height="636"/>`)}
+
+${part("team2", floor() + home(110, "a") + person(210, 560, "#d98a3d", "Sam") + home(760, "b") + person(860, 560, "#7a6bb0", "Maya")
+  + `<text class="note" x="640" y="640">Rules cover Claude's own file tools, but not every command it runs.</text>`)}
+${part("team2", sign("red", 365, 340, .88) + sign("red", 1015, 340, .88), "drop")}
+${part("end", `<text class="title" x="640" y="190" style="font-size:60px">Who is this for?</text>
+  <g class="label"><text x="290" y="330" style="font-size:34px">Just me, here</text><text x="640" y="330" style="font-size:34px">The whole team</text><text x="990" y="330" style="font-size:34px">Me, everywhere</text></g>
+  <g class="title"><text x="290" y="390" style="fill:#185abd">Personal</text><text x="640" y="390" style="fill:#185abd">Shared</text><text x="990" y="390" style="fill:#185abd">Global</text></g>`)}`;
+
+play(["sam", "mate", "personal", "three", "just", "team", "global", "menu", "words", "folder", "save", "team2", "end"], {
+  mate: () => { setTimeout(() => open("mate-door"), 900); setTimeout(() => move("visitor", 315), 1500); },
+  menu: () => { show("1-personal"); camera(1.024); },
+  words: () => { mark(786, 50, 450, 56); camera(1.6, 450, 0); },
+  folder: () => { mark(); camera(1.024); },
+});
+go("sam");
+</script>

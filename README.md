@@ -31,6 +31,21 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 
 ![The review window: a table with each change, what applies now and after saving](docs/images/review.png)
 
+## Watch how it works
+
+New to permissions? Each short video tells one small story, then shows it in the app. The app's help links to them too. The voice is computer-generated.
+
+| Video | Length | What it explains |
+| - | - | - |
+| [Who is this rule for?](https://github.com/islanq/claude-permissions/releases/download/help-videos/who-is-it-for.mp4) | 0:52 | Personal, shared and global settings |
+| [Why is my "allow" ignored?](https://github.com/islanq/claude-permissions/releases/download/help-videos/ignored-allow.mp4) | 0:31 | A block always wins |
+| [Look, but don't touch](https://github.com/islanq/claude-permissions/releases/download/help-videos/look-dont-touch.mp4) | 0:26 | Reading and editing have separate rules |
+| [What if there's no rule?](https://github.com/islanq/claude-permissions/releases/download/help-videos/no-rule.mp4) | 0:34 | The permission mode decides |
+| [What do the colors mean?](https://github.com/islanq/claude-permissions/releases/download/help-videos/colors.mp4) | 0:29 | Red, amber, green and no color |
+| [I locked everything and Claude broke](https://github.com/islanq/claude-permissions/releases/download/help-videos/locked-out.mp4) | 0:31 | Claude needs some files of its own |
+| [Can a program get past my rules?](https://github.com/islanq/claude-permissions/releases/download/help-videos/programs.mp4) | 0:33 | What rules do not stop, and what a sandbox does |
+| [I made a mistake](https://github.com/islanq/claude-permissions/releases/download/help-videos/mistake.mp4) | 0:28 | Taking a rule away again |
+
 ## What else it does
 
 - **Current permissions** lists every rule with its real path. Search it, sort it, and find rules that have no effect.
@@ -145,6 +160,7 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_status.py` | The color and words for each item in the file tree |
 | `claude_running.py` | Finding running Claude programs, and restarting the Claude app |
 | `claude_picker.py` | The window to browse for several files and folders |
+| `videos/` | The drawings, scripts and app pictures that the help videos are made from |
 | `skills/project-permissions/` | The skill, its scripts and its advice per type of project |
 
 To change a color, edit `LIGHT` and `DARK` in `claude_theme.py`. A test checks that text stays readable. To change a word everywhere, edit `claude_settings.py`.

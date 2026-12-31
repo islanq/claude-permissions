@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>I made a mistake</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 661" id="stage"></svg>
+<script>
+$("stage").innerHTML = `
+${part("oops-calm", floor() + door(720, 220, 200, 340) + `<text class="label" x="820" y="600">photos</text>` + person(300, 560, "#d98a3d", "Sam"))}
+${part("oops", sign("red", 820, 330), "drop")}
+${part("oops", robot(520, 560, 1.15, SAD))}
+${part("calm", robot(520, 560, 1.15))}
+${part("calm", `<g id="sign" class="moves">${sign("red", 820, 330)}</g>`)}
+${title("oops", "Oops!", 130)}
+${title("calm", "It's only a sign", 130)}
+${part("list-fixed", appShots(["1-files", "2-rules", "3-selected", "5-fixed"]) + dialog("4-review", 920, 720))}
+${part("copy", [0, 1, 2, 3, 4].map(i => `<g transform="translate(${470 + i * 52} ${250 - i * 14})"><path d="M0 0H100L130 30V170H0Z" fill="#fff" stroke="var(--ink)" stroke-width="4"/><path d="M24 60H104M24 88H104M24 116H80" stroke="var(--quiet)" stroke-width="5"/></g>`).join(""))}
+${title("copy", "The last 10 versions are kept", 120)}
+${part("copy", `<text class="path" x="640" y="500">.claude\\permission-manager-backups</text><text class="note" x="640" y="540">In your user folder. To go back to one, copy it over the settings file yourself.</text>`)}
+${finale("Signs can come down again", "Take your time, and try things out.")}`;
+play(["oops", "calm", "list", "remove", "fixed", "copy", "end"], {
+  calm: () => setTimeout(() => { $("sign").style.transform = "translate(0,170px) rotate(4deg)"; }, 1400),
+  list: () => { picture("1-files"); camera(1.024); },
+  fixed: () => { picture("5-fixed"); camera(1.9, 20, 225); },
+});
+go("oops");
+</script>

@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>Why is my allow ignored?</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 661" id="stage"></svg>
+<script>
+$("stage").innerHTML = `
+${part("sam-why", floor() + house(430, 780, [["D:\\Photos", "photos"], ["D:\\Taxes", "taxes"]]) + `<text class="label" x="519" y="600">D:\\</text>` + person(330, 560, "#d98a3d", "Sam"))}
+${part("sam-why", sign("red", 519, 340, .8) + sign("green", 700, 236, .84), "drop")}
+${part("stuck-why", robot(170, 560, 1.05, SAD))}
+${part("stuck", `<text x="170" y="300" style="font-size:84px;font-weight:700;fill:var(--red)">?</text>`)}
+${part("why", `<path d="M455 300L583 520M583 300L455 520" stroke="var(--red)" stroke-width="14" stroke-linecap="round" opacity=".55"/>`)}
+${part("look-remove", appShots(["1-files", "2-rules", "3-selected"]) + dialog("4-review", 920, 720))}
+${part("small", floor() + house(430, 780, [["D:\\Photos", "photos2"], ["D:\\Taxes", "taxes2"]], "front2") + `<text class="label" x="519" y="600">D:\\</text>`)}
+${part("small", sign("green", 700, 236, .84) + sign("red", 995, 372, .76))}
+${part("small", `<g id="walker" class="moves">${robot(170, 560, .85)}</g>` + person(330, 560, "#d98a3d", "Sam"))}
+${finale("Block small, not big", "Keep out always wins, so hang it only where you need it.")}`;
+play(["sam", "stuck", "why", "look", "remove", "small", "end"], {
+  look: () => { picture("1-files"); camera(1.024); },
+  small: () => { setTimeout(() => open("front2"), 100); setTimeout(() => move("walker", 535), 500); setTimeout(() => open("photos2"), 900); },
+});
+go("sam");
+</script>

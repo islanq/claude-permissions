@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>What if there is no rule?</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 661" id="stage"></svg>
+<script>
+const mode = (x, name, icon, words) => `<g transform="translate(${x} 0)"><text class="title" y="210" style="font-size:40px">${name}</text>
+  <g transform="translate(0 330)">${icon}</g><text class="label" y="462">${words}</text></g>`;
+const bubble = words => `<path d="M-96-56H96V30H-10L-34 60V30H-96Z" fill="#fff" stroke="var(--ink)" stroke-width="4" stroke-linejoin="round"/><text class="label" y="-3" style="font-size:28px">${words}</text>`;
+$("stage").innerHTML = `
+${part("door-rule", floor() + door(680, 230, 190, 330) + robot(470, 560, 1.25))}
+${part("door", `<text x="590" y="290" style="font-size:90px;font-weight:700;fill:var(--red)">?</text>`)}
+${part("rule", `<g transform="translate(1040 330)"><rect x="-120" y="-90" width="240" height="170" rx="6" fill="#fff" stroke="var(--ink)" stroke-width="4"/><text class="label" y="-46">House rule</text><path d="M-90-20H90M-90 12H90M-90 44H40" stroke="var(--quiet)" stroke-width="5"/></g>`, "drop")}
+${part("manual-red", mode(230, "Manual", bubble("May I?"), "Ask me first"))}
+${part("accept-red", mode(640, "Accept edits", `<g fill="none" stroke="var(--ink)" stroke-width="7" stroke-linejoin="round">${PENCIL}</g>`, "Go ahead and edit"))}
+${part("plan-red", mode(1050, "Plan", `<rect x="-58" y="-66" width="116" height="130" rx="6" fill="#fff" stroke="var(--ink)" stroke-width="4"/><path d="M-36-34L-26-24L-10-44M-36 4L-26 14L-10-6M6-32H38M6 6H38M-34 38H38" fill="none" stroke="var(--ink)" stroke-width="5"/>`, "Show me, then wait"))}
+${title("manual-red", "The mode decides", 100)}
+${note("manual-plan", "In each of these, Claude still asks before it runs most commands.", 560)}
+${part("red", sign("red", 640, 530, 1.1) + `<text class="label" x="640" y="632">counts in every mode</text>`, "drop")}
+${part("menu-pick", appShots(["1-app", "2-menu"]) + dialog("3-general", 774, 685, .92) + dialog("4-modes", 774, 685, .92) + dialog("5-plan", 774, 685, .92))}
+${finale("No sign? The mode decides.", "The app's help explains the other modes, too.")}`;
+play(["door", "rule", "manual", "accept", "plan", "red", "menu", "pick", "end"], {
+  menu: () => { picture("1-app"); camera(1.024); },
+});
+go("door");
+</script>

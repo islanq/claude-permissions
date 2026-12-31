@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><title>I locked everything and Claude broke</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 661" id="stage"></svg>
+<script>
+const drawer = (x, y) => `<g transform="translate(${x} ${y})" stroke="var(--ink)" stroke-width="4"><rect x="-90" y="-150" width="180" height="150" fill="var(--wood)"/>
+  <rect x="-76" y="-138" width="152" height="58" fill="#fff"/><rect x="-76" y="-70" width="152" height="58" fill="#fff"/></g>
+  <text class="label" x="${x}" y="${y - 100}">Skills</text><text class="label" x="${x}" y="${y - 32}">Memory</text>`;
+const fence = (from, to) => { let s = `<path d="M${from} 500H${to}M${from} 540H${to}" stroke="var(--wood-dark)" stroke-width="10"/>`;
+  for (let x = from; x <= to; x += 34) s += `<path d="M${x - 11} 566V480L${x} 464L${x + 11} 480V566Z" fill="#fff" stroke="var(--ink)" stroke-width="3"/>`; return s; };
+$("stage").innerHTML = `
+${part("lock-allow", floor() + `<rect x="430" y="170" width="780" height="390" fill="var(--wall)" stroke="var(--ink)" stroke-width="5"/><path d="M396 172L820 50L1244 172Z" fill="#b8573f" stroke="var(--ink)" stroke-width="5"/>` + door(450, 240, 170, 320))}
+${part("lock-allow", sign("red", 535, 330, .92), "drop")}
+${part("lock", person(300, 560, "#d98a3d", "Sam"))}
+${part("lost-allow", robot(260, 560, 1.25, SAD))}
+${part("lost", `<text class="label" x="260" y="250" style="font-size:32px">Where are my things?</text>`)}
+${part("lost-allow", drawer(960, 556))}
+${part("drawer-allow", `<text class="label" x="960" y="380">Claude's own drawer</text>`)}
+${part("allow", sign("green", 960, 290, .95), "drop")}
+${part("menu-review", appShots(["1-app", "2-menu"]) + dialog("3-review", 920, 720))}
+${part("fence", floor() + door(420, 300, 140, 260, "work") + `<text class="label" x="490" y="280">Your project</text>` + robot(650, 560, 1) + drawer(1050, 556) + `<text class="label" x="1050" y="380">Claude's own drawer</text>`)}
+${part("fence", fence(330, 800))}
+${note("fence", "This covers Claude's file tools. Commands that Claude runs are not fully covered.")}
+${title("fence", "A fence, not a lock", 130)}
+${finale("Don't lock the whole house", "Put a fence around the project instead.")}`;
+play(["lock", "lost", "drawer", "allow", "menu", "review", "fence", "end"], {
+  menu: () => { picture("1-app"); camera(1.024); }, fence: () => open("work"),
+});
+go("lock");
+</script>
