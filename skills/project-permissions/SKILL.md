@@ -1,6 +1,6 @@
 ---
 name: project-permissions
-description: Review whether a project's Claude Code permissions are too open or too strict, recommend what suits that type of project, and suggest rules as a JSON file for Claude Permission Manager. Also catch up after permissions changed: compare an exported permissions summary with the old rules and brief the agent working there. Use this whenever the user wonders what Claude should be allowed to read, edit or run in a project, even if unsure, for example "are our permissions too permissive?", "Claude keeps asking me", "best practices for this type of project", "suggest permissions", "lock Claude down to this repo", "stop Claude touching my secrets"; or hands over a *.permissions-summary.json, or says "I changed the permissions", "I moved the temp folder", "use the new folders", "here is the export, update yourself". Not for changing settings files directly, or explaining a single permission prompt.
+description: Review whether a project's Claude Code permissions are too open or too strict, recommend what suits that type of project, and suggest rules as a JSON file for Claude Permission Manager. Also give a quick summary report of the permissions in each of the user's projects. Also catch up after permissions changed: compare an exported permissions summary with the old rules and brief the agent working there. Use this whenever the user wonders what Claude should be allowed to read, edit or run in a project, for example "are our permissions too permissive?", "Claude keeps asking me", "best practices for this type of project", "suggest permissions", "lock Claude down to this repo", "stop Claude touching my secrets", "summarize permissions for all my projects"; or hands over a *.permissions-summary.json, or says "I changed the permissions", "I moved the temp folder", "use the new folders", "here is the export, update yourself". Not for changing settings files directly, or explaining a single permission prompt.
 ---
 
 # Project permissions
@@ -9,8 +9,9 @@ Tell the user whether their permissions fit one project, and suggest a small, we
 
 The user reviews and applies everything in Claude Permission Manager. So write only the one JSON file: never change a `settings.json` or `settings.local.json` as part of this skill. If the user asks you to "just apply it", explain how to import it.
 
-There are two jobs:
+There are three jobs:
 
+- **Summarize several projects**: the user wants a quick overview, not advice about one project. Go to "When the user wants an overview of all projects".
 - **Judge or suggest permissions**: follow "What the user is asking" and "Steps".
 - **Catch up after a change**: the user gives you a summary exported from the app, or says that they changed permissions or folders. Go to "When the user gives you an exported summary" at the end.
 
@@ -165,6 +166,26 @@ Many users are not developers. Use the app's words: "Read files" and "Edit files
    - Review each line, remove any you don't want, then save.
 
 Nothing changes until they save. If they want changes, edit the file and check it again.
+
+## When the user wants an overview of all projects
+
+For example: "give me a quick summary of the permissions in each project", or "which of my projects are too open?" Skip the steps above. This job reads settings only and writes no file.
+
+```
+py -3 "SCRIPT" overview "<folder that holds the projects>"
+```
+
+If no folder was named, use the folder that holds the current project and say so. It looks three folders down; add `--depth 5` if projects are missing. It refuses a whole drive or home folder, so ask where the projects are.
+
+The output is a finished report:
+
+- **Personal** is `.claude/settings.local.json`, for this user on this computer. **Shared** is `.claude/settings.json`, for everybody who works on the project. `-` means that there is no such file.
+- `To check` counts possible problems. Projects with most of them come first.
+- **Global settings** apply on top of each project's own rules, and a blocked rule there wins everywhere.
+
+Give the user the answer first, in one or two sentences: how many projects, and which need attention. Then show the table, and the points worth acting on, at most five, in the words of step 8. Leave the remaining details out unless they ask. Mention what is under "Not in this report" if it could matter, such as skipped folders.
+
+The points come from the rules alone, without looking at the project, so call them things to check. Offer a full review of one project if it stands out. Don't open the settings files yourself, and don't look into skipped folders another way: the user blocked them.
 
 ## When the user gives you an exported summary
 
