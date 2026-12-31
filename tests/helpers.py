@@ -2,9 +2,11 @@ import faulthandler
 import json
 import os
 import tempfile
+import tkinter as tk
 import unittest
 
 from pathlib import Path
+from tkinter import font
 from unittest import mock
 
 
@@ -61,6 +63,31 @@ class AppTestCase(unittest.TestCase):
             )
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def use_text_size(self, percent=110):
+        """Open windows as if this were the system's text size."""
+
+        start = tk.Tk.__init__
+
+        def start_with_text_size(root, *args, **options):
+            start(root, *args, **options)
+
+            for name in font.names(root):
+                if name.startswith("Tk"):
+                    named = font.nametofont(name, root)
+                    size = named.actual("size")
+                    named.configure(size=round(size * percent / 100))
+
+        patcher = mock.patch.object(tk.Tk, "__init__", start_with_text_size)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def need_screen(self, app, width, height):
+        """Skip a test whose window cannot fit on this screen."""
+
+        if (app.winfo_screenwidth() < width
+                or app.winfo_screenheight() < height):
+            self.skipTest(f"needs a {width} x {height} screen")
 
     def open_app(self, project=True):
         from claude_filetypes import FileTypePermissionManager
