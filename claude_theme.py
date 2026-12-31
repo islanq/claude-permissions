@@ -34,7 +34,8 @@ RULE_COLORS = ("Rows", "Markers")
 # Allowed values for each saved preference. The first is the default.
 PREFERENCES = {
     "theme": THEMES, "rule_colors": RULE_COLORS,
-    "records_notice": ("Show", "Hide")
+    "records_notice": ("Show", "Hide"),
+    "restart_reminder": ("On", "Off")
 }
 
 LIGHT = {

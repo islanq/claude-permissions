@@ -360,6 +360,19 @@ def diff_rules(before, after):
     return changes
 
 
+def needs_restart(before, after):
+    """Tell whether running sessions miss a part of this change.
+
+    Claude Code picks up other changes while it runs, but it keeps a block
+    that was lifted, and uses the permission mode only for new sessions.
+    """
+
+    return any(
+        name == MODE or sign == "-" and name in (BLOCK_READS, BLOCK_WRITES)
+        for sign, _, name in diff_rules(before, after)
+    )
+
+
 def list_changes(before, after):
     """List each changed rule once, as a Change."""
 

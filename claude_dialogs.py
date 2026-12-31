@@ -4,6 +4,7 @@ import os
 import tkinter as tk
 import webbrowser
 
+from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
 import claude_theme
@@ -14,6 +15,7 @@ from claude_rules import (
     MODE, RECORDS, additional_directories, change_setting,
     directory_key, general_settings
 )
+from claude_running import NEEDS_RESTART, is_desktop
 from claude_settings import DIRECTORY_DOCS, MODE_DOCS, MODES, OPTIONS
 from claude_theme import UI_FONT, ScrolledText, primary_button
 from claude_views import doc_link, make_modal
@@ -140,6 +142,124 @@ class HelpWindow(tk.Toplevel):
     def close(self, event=None):
         self.destroy()
         return "break"
+
+
+class RestartDialog(tk.Toplevel):
+    """Says that Claude started before the last save, and offers a restart."""
+
+    def __init__(
+        self, parent, result, programs, can_restart, on_restart, on_remind
+    ):
+        """programs are those that started before the save."""
+
+        super().__init__(parent)
+
+        self.on_restart = on_restart
+        self.on_remind = on_remind
+        self.remind = tk.BooleanVar(self, True)
+        self.restart = None
+
+        needed = result == NEEDS_RESTART
+        apps = [program for program in programs if is_desktop(program)]
+
+        self.title("Restart Claude")
+        self.resizable(False, False)
+        self.transient(parent)
+
+        body = ttk.Frame(self, padding=18)
+        body.pack(fill="both", expand=True)
+
+        ttk.Label(
+            body, style="Heading.TLabel",
+            text="Saved, but Claude needs a restart" if needed
+            else "Saved. Restart Claude to be sure"
+        ).pack(anchor="w")
+
+        self.message = ttk.Label(
+            body, wraplength=500,
+            text="Sessions that are already running keep using the old "
+                 "settings for part of this change." if needed else
+                 "Claude Code normally picks up this kind of change by "
+                 "itself. A full restart makes sure that every session uses "
+                 "it."
+        )
+        self.message.pack(anchor="w", pady=(6, 0))
+        doc_link(body, *SOURCES["reload"]).pack(anchor="w", pady=(2, 10))
+
+        self.programs = ttk.Label(body, text="\n".join(
+            f"{'Claude app' if program in apps else 'Claude in a terminal'}: "
+            f"running since {start_text(program.started)}"
+            for program in programs
+        ))
+        self.programs.pack(anchor="w")
+
+        ttk.Label(
+            body, text=self.advice(apps, programs, can_restart),
+            style="Muted.TLabel", wraplength=500
+        ).pack(anchor="w", pady=(6, 12))
+
+        ttk.Checkbutton(
+            body, text="Remind me after saving", variable=self.remind
+        ).pack(anchor="w")
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(14, 0))
+
+        if apps and can_restart:
+            self.restart = primary_button(
+                buttons, text="Restart Claude app", command=self.accept
+            )
+            self.restart.pack(side="right")
+
+        ttk.Button(
+            buttons, text="Later" if self.restart else "Close",
+            command=self.close
+        ).pack(side="right", padx=8 if self.restart else 0)
+
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda event: self.close())
+        make_modal(self)
+        self.focus_set()
+
+    @staticmethod
+    def advice(apps, programs, can_restart):
+        lines = []
+
+        if apps and can_restart:
+            lines.append(
+                "Restarting the app stops everything that Claude is doing in "
+                "it. Let important work finish first."
+            )
+        elif apps:
+            lines.append(
+                "To restart the app, quit it from its icon next to the clock "
+                "and open it again. Closing only the window is not enough."
+            )
+
+        if len(apps) < len(programs):
+            lines.append(
+                "In a terminal, type /exit and start Claude again."
+            )
+
+        return "\n".join(lines)
+
+    def accept(self):
+        self.close()
+        self.on_restart()
+
+    def close(self):
+        if not self.remind.get():
+            self.on_remind("Off")
+
+        self.destroy()
+
+
+def start_text(started):
+    """Write a start time, with the day unless it is today."""
+
+    time = datetime.fromtimestamp(started)
+    today = time.date() == datetime.now().date()
+    return time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M")
 
 
 class GeneralSettingsDialog(tk.Toplevel):

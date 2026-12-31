@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import tkinter as tk
 import webbrowser
 
@@ -14,7 +15,9 @@ from tkinter import ttk, filedialog, messagebox
 
 import claude_theme
 
-from claude_dialogs import GeneralSettingsDialog, HelpView, HelpWindow
+from claude_dialogs import (
+    GeneralSettingsDialog, HelpView, HelpWindow, RestartDialog
+)
 from claude_export import (
     build_summary, previous_state, read_summary, snapshot
 )
@@ -40,11 +43,17 @@ from claude_rules import (
     list_changes,
     parse_manual_path,
     RECORD_RULES,
+    needs_restart,
     protect_records,
     recommended_access,
     records_protected,
     remove_rules,
     user_folder,
+)
+from claude_running import (
+    IN_USE, LIKELY, NEEDS_RESTART, NOT_RUNNING, NOT_SAVED, check_saves,
+    is_desktop, read_save, record_save, restart_desktop, running_claude,
+    started_by
 )
 from claude_settings import (
     ACCESS, CHOICES, RECORD_REASONS, access_text, describe_setting
@@ -80,6 +89,18 @@ RECORDS_INTRO = (
     "A script, or a command written another way, can still get past these "
     "rules."
 )
+
+# Whether Claude uses the saved settings, for the status bar.
+USAGE = {
+    NOT_SAVED: "",
+    NOT_RUNNING: "Claude is not running. Changes apply when it starts.",
+    IN_USE: "In use: Claude started after your last change.",
+    LIKELY: "Claude started before your last change.",
+    NEEDS_RESTART: "Not fully in use until you restart Claude.",
+}
+
+# How often to look for a restart, in milliseconds.
+CHECK_USAGE_EVERY = 10_000
 
 # Who the settings in each scope are for.
 REACH = {
@@ -234,10 +255,15 @@ class PermissionManager(tk.Tk):
         self.theme = tk.StringVar(value=preferences["theme"])
         self.rule_colors = tk.StringVar(value=preferences["rule_colors"])
         self.show_records_notice = preferences["records_notice"] == "Show"
+        self.restart_reminder = tk.StringVar(
+            value=preferences["restart_reminder"]
+        )
+        self.usage = tk.StringVar()
 
         self.create_menu()
         self.create_layout()
         self.apply_theme()
+        self.watch_usage()
 
     def set_theme(self, theme):
         self.theme.set(theme)
@@ -329,6 +355,13 @@ class PermissionManager(tk.Tk):
         settings.add_command(
             label="General Claude settings...",
             command=self.open_general_settings
+        )
+        settings.add_checkbutton(
+            label="Remind me to restart Claude",
+            variable=self.restart_reminder, onvalue="On", offvalue="Off",
+            command=lambda: self.set_restart_reminder(
+                self.restart_reminder.get()
+            )
         )
         settings.add_command(
             label="About these settings",
@@ -422,12 +455,19 @@ class PermissionManager(tk.Tk):
         self.create_records_notice(toolbar)
 
         # Packed before the tabs so a small window never hides it.
-        self.status_bar = ttk.Label(
-            self,
-            textvariable=self.status,
-            padding=(15, 7)
-        )
+        self.status_bar = ttk.Frame(self, padding=(15, 7))
         self.status_bar.pack(side="bottom", fill="x")
+
+        # The right side is packed first, so a long path never hides it.
+        self.restart_button = ttk.Button(
+            self.status_bar, text="Restart...", style="Link.TButton",
+            command=self.remind_restart
+        )
+        self.usage_label = ttk.Label(
+            self.status_bar, textvariable=self.usage, style="Muted.TLabel"
+        )
+        self.usage_label.pack(side="right", padx=(15, 0))
+        ttk.Label(self.status_bar, textvariable=self.status).pack(side="left")
         ttk.Frame(self, height=1, style="Line.TFrame").pack(
             side="bottom", fill="x"
         )
@@ -452,6 +492,106 @@ class PermissionManager(tk.Tk):
         self.create_overview()
 
         HelpView(self.help_tab).pack(fill="both", expand=True)
+
+    # Whether Claude uses the saved settings
+
+    def saves(self):
+        found = (
+            read_save(backup_folder(path))
+            for _, path, _ in self.settings_files()
+        )
+        return [save for save in found if save]
+
+    def update_usage(self):
+        """Compare the last save with the start of running Claude programs."""
+
+        saves = self.saves() if self.project else []
+        self.programs = running_claude() if saves else []
+        self.usage_result = check_saves(saves, self.programs)
+        self.usage.set(USAGE[self.usage_result])
+
+        waiting = self.usage_result in (LIKELY, NEEDS_RESTART)
+        remind = waiting and self.restart_reminder.get() == "On"
+        self.usage_label.configure(
+            style="Ask.TLabel" if remind else "Muted.TLabel"
+        )
+
+        # Before the label, so that it stays at the right edge.
+        if remind:
+            self.restart_button.pack(
+                side="right", padx=(10, 0), before=self.usage_label
+            )
+        else:
+            self.restart_button.pack_forget()
+
+        return remind
+
+    def watch_usage(self):
+        self.update_usage()
+        self.after(CHECK_USAGE_EVERY, self.watch_usage)
+
+    def set_restart_reminder(self, choice):
+        self.restart_reminder.set(choice)
+        self.remember("restart_reminder", choice)
+        self.update_usage()
+
+    def remind_restart(self):
+        """Explain why a restart helps, and offer it where possible."""
+
+        if not self.update_usage():
+            return
+
+        newest = max(save.time for save in self.saves())
+        old = [p for p in self.programs if p.started < newest]
+        apps = [program for program in old if is_desktop(program)]
+
+        # Closing Claude can also close what it started, such as this app.
+        # Claude Code marks its commands with this variable.
+        can_restart = (
+            os.name == "nt" and "CLAUDECODE" not in os.environ
+            and not any(started_by(app.pid) for app in apps)
+        )
+
+        dialog = RestartDialog(
+            self, self.usage_result, old, can_restart=can_restart,
+            on_restart=lambda: self.restart_claude(apps),
+            on_remind=self.set_restart_reminder
+        )
+        claude_theme.style_widgets(dialog, self.palette)
+
+    def restart_claude(self, apps):
+        """Restart the desktop app without freezing this window."""
+
+        self.status.set("Restarting the Claude app...")
+        results = []
+
+        def work():
+            try:
+                results.append(all([restart_desktop(app) for app in apps]))
+            except OSError:
+                results.append(False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+        def finish():
+            if not results:
+                self.after(200, finish)
+                return
+
+            self.update_usage()
+
+            if results[0]:
+                self.status.set("The Claude app was restarted.")
+                return
+
+            self.status.set("The Claude app was not restarted.")
+            messagebox.showwarning(
+                "Restart Claude yourself",
+                "The Claude app did not close, or did not open again. Quit "
+                "it from its icon next to the clock, then open it again."
+            )
+
+        self.after(200, finish)
 
     def create_records_notice(self, toolbar):
         self.records_notice = ttk.Frame(toolbar)
@@ -1073,6 +1213,7 @@ class PermissionManager(tk.Tk):
 
         self.refresh_overview()
         self.update_records_notice()
+        self.update_usage()
         self.update_folder_summary()
         self.update_preview()
 
@@ -1264,7 +1405,8 @@ class PermissionManager(tk.Tk):
         dialogs = [
             window for window in self.winfo_children() if isinstance(
                 window,
-                (ReviewDialog, ManualEntryDialog, GeneralSettingsDialog)
+                (ReviewDialog, ManualEntryDialog, GeneralSettingsDialog,
+                 RestartDialog)
             )
         ]
         parent = dialogs[-1] if dialogs else self
@@ -1822,11 +1964,13 @@ class PermissionManager(tk.Tk):
     def save_reviewed(self, updated):
         saved = self.save_settings(updated)
 
-        if saved:
+        if saved and self.update_usage():
+            self.remind_restart()
+        elif saved:
             messagebox.showinfo(
                 "Permissions saved",
                 f"Successfully saved permissions to:\n\n"
-                f"{self.settings_path}",
+                f"{self.settings_path}\n\n{self.usage.get()}",
                 parent=self
             )
 
@@ -1899,6 +2043,9 @@ class PermissionManager(tk.Tk):
                     "The saved settings could not be verified."
                 )
 
+            record_save(
+                backup_folder(path), needs_restart(self.data, updated)
+            )
             self.reload_settings()
 
             self.status.set(

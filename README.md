@@ -58,6 +58,7 @@ The app's help has diagrams of which file wins, and why. In short: **Blocked** w
 
 - Nothing is saved until you have seen every change.
 - The app keeps the last 10 copies of each settings file in `~/.claude/permission-manager-backups`.
+- It shows whether Claude started before your last change, and offers a restart. Turn this off with **Settings > Remind me to restart Claude**.
 - It warns about rules that would have no effect, or that would stop Claude from using its own files.
 
 ## Let Claude suggest the rules
@@ -114,6 +115,7 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_menus.py` | The menu bar |
 | `claude_help.py`, `claude_diagrams.py` | Help texts with their sources, and the diagrams in them |
 | `claude_import.py`, `claude_export.py` | Reading suggestions, and writing permission summaries |
+| `claude_running.py` | Finding running Claude programs, and restarting the Claude app |
 | `claude_picker.py` | The window to browse for several files and folders |
 | `skills/project-permissions/` | The skill, its script and its advice per type of project |
 
