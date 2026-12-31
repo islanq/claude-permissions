@@ -14,6 +14,27 @@ RULE_TYPES = ("deny", "ask", "allow")
 
 # Refuses file reads outside the project, except files Claude Code needs.
 BLOCK_READS = "blockReadsOutsideWorkingDirectories"
+BLOCK_WRITES = "blockWritesOutsideWorkingDirectories"
+
+# Folders outside the project that Claude may use like the project.
+DIRECTORIES = "additionalDirectories"
+
+# The permission mode that new sessions start in.
+MODE = "defaultMode"
+
+# General settings that are on or off: the value that turns each one on, and
+# where it can be stored. New values go to the first place.
+SWITCHES = {
+    BLOCK_READS: (True, (("permissions", BLOCK_READS),)),
+    BLOCK_WRITES: (True, (("permissions", BLOCK_WRITES),)),
+    "disableBypassPermissionsMode": (
+        "disable", (("permissions", "disableBypassPermissionsMode"),)
+    ),
+    "disableAutoMode": (
+        "disable", (("disableAutoMode",), ("permissions", "disableAutoMode"))
+    ),
+    "sandbox.enabled": (True, (("sandbox", "enabled"),)),
+}
 
 # What Claude opens in its own folder with its file tools, as
 # (name, tools, paths). Settings and skills themselves load without rules.
@@ -47,14 +68,16 @@ Match = namedtuple("Match", "label action rule base")
 # lists every rule that affects the path.
 Access = namedtuple("Access", "read edit inside related")
 
-# How one rule or setting changes. "before" and "after" name the lists that
-# contain it, such as ("deny",), and are empty when nothing does.
+# How one rule or general setting changes. "before" and "after" name the
+# lists that contain a rule, such as ("deny",), or what a setting does, such
+# as ("setting",) or ("mode:plan",). They are empty when nothing does.
 Change = namedtuple("Change", "rule before after")
 
 # Groups for rules that do not belong to one drive.
 ALL_DRIVES = "All drives"
 RELATIVE = "Current folder"
 OTHER = "Other tools"
+SETTINGS_GROUP = "General settings"
 
 
 def user_folder():
@@ -62,6 +85,115 @@ def user_folder():
 
     override = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(override).resolve() if override else Path.home() / ".claude"
+
+
+def directory_key(directory):
+    """Name an additional folder as a general setting."""
+
+    return f"{DIRECTORIES}: {directory}"
+
+
+def directory_of(name):
+    """Return the folder in a name from directory_key, or None."""
+
+    prefix = directory_key("")
+    return name.removeprefix(prefix) if name.startswith(prefix) else None
+
+
+def is_setting(name):
+    return name in SWITCHES or name == MODE or directory_of(name) is not None
+
+
+def _places(name):
+    return (("permissions", MODE),) if name == MODE else SWITCHES[name][1]
+
+
+def _stored(data, place):
+    for key in place:
+        if not isinstance(data, dict) or key not in data:
+            return None
+
+        data = data[key]
+
+    return data
+
+
+def _store(data, place, value):
+    """Set a value in place, or remove it and an emptied parent if None."""
+
+    *parents, key = place
+    folder = data
+
+    for parent in parents:
+        if value is None and parent not in folder:
+            return
+
+        folder = folder.setdefault(parent, {})
+
+        if not isinstance(folder, dict):
+            raise ValueError(f"Invalid {parent} settings.")
+
+    if value is not None:
+        folder[key] = value
+    elif folder.pop(key, None) is not None and not folder and parents:
+        del data[parents[0]]
+
+
+def general_settings(data):
+    """Return the general settings in use, as {name: True or the mode}."""
+
+    found = {
+        name: True for name, (value, places) in SWITCHES.items()
+        if any(_stored(data, place) == value for place in places)
+    }
+    mode = _stored(data, ("permissions", MODE))
+
+    if isinstance(mode, str):
+        # Claude Code accepts both names for the same mode.
+        found[MODE] = "default" if mode == "manual" else mode
+
+    for directory in additional_directories(data):
+        found[directory_key(directory)] = True
+
+    return found
+
+
+def additional_directories(data):
+    directories = _stored(data, ("permissions", DIRECTORIES))
+
+    if not isinstance(directories, list):
+        return []
+
+    return [folder for folder in directories if isinstance(folder, str)]
+
+
+def change_setting(data, name, value):
+    """Return a copy with a general setting changed. None removes it."""
+
+    updated = copy.deepcopy(data)
+    directory = directory_of(name)
+
+    if directory is not None:
+        directories = additional_directories(data)
+
+        if value and directory not in directories:
+            directories.append(directory)
+        elif not value:
+            directories = [item for item in directories if item != directory]
+
+        _store(updated, ("permissions", DIRECTORIES), directories or None)
+        return updated
+
+    for place in _places(name):
+        _store(updated, place, None)
+
+    if value:
+        _store(
+            updated, _places(name)[0],
+            value if name == MODE else SWITCHES[name][0]
+        )
+
+    return updated
 
 
 def check_literal(text):
@@ -100,7 +232,7 @@ def apply_changes(data, changes):
 def remove_rules(data, rules):
     """Return a copy of the settings without some (action, rule) pairs.
 
-    ("setting", name) removes a permission setting instead of a rule.
+    ("setting", name) removes a general setting instead of a rule.
     """
 
     updated = copy.deepcopy(data)
@@ -114,7 +246,7 @@ def remove_rules(data, rules):
 
     for action, name in rules:
         if action == "setting":
-            permissions.pop(name, None)
+            updated = change_setting(updated, name, None)
 
     return updated
 
@@ -131,10 +263,12 @@ def diff_rules(before, after):
         changes += [("-", key, rule) for rule in sorted(old - new)]
         changes += [("+", key, rule) for rule in sorted(new - old)]
 
-    old, new = blocks_reads(before), blocks_reads(after)
+    old, new = general_settings(before), general_settings(after)
 
-    if old != new:
-        changes.append(("+" if new else "-", "setting", BLOCK_READS))
+    for name in dict.fromkeys((*old, *new)):
+        if old.get(name) != new.get(name):
+            changes += [("-", "setting", name)] if name in old else []
+            changes += [("+", "setting", name)] if name in new else []
 
     return changes
 
@@ -143,8 +277,9 @@ def list_changes(before, after):
     """List each changed rule once, as a Change."""
 
     def places(data, rule):
-        if rule == BLOCK_READS:
-            return ("setting",) if blocks_reads(data) else ()
+        if is_setting(rule):
+            value = general_settings(data).get(rule)
+            return (_effect(rule, value),) if value else ()
 
         permissions = data.get("permissions", {})
         return tuple(
@@ -159,6 +294,16 @@ def list_changes(before, after):
     ]
 
 
+def _effect(name, value):
+    if name == MODE:
+        return f"mode:{value}"
+
+    if directory_of(name) is not None:
+        return "directory"
+
+    return "sandbox" if name == "sandbox.enabled" else "setting"
+
+
 def keep_original(before, after, rules):
     """Return a copy of after in which some rules stay as in before."""
 
@@ -169,8 +314,11 @@ def keep_original(before, after, rules):
 
     old = before.get("permissions", {})
     new = updated.setdefault("permissions", {})
+    folders = {directory_of(rule) for rule in rules} - {None}
 
-    for key in RULE_TYPES:
+    for key, kept in (
+        *((key, rules) for key in RULE_TYPES), (DIRECTORIES, folders)
+    ):
         if key not in old and key not in new:
             continue
 
@@ -178,26 +326,31 @@ def keep_original(before, after, rules):
 
         # The order matters for rules that start with "!".
         new[key] = [
-            rule for rule in originals if rule in rules or rule in wanted
+            rule for rule in originals if rule in kept or rule in wanted
         ] + [
             rule for rule in wanted
-            if rule not in rules and rule not in originals
+            if rule not in kept and rule not in originals
         ]
 
         if not new[key] and key not in old:
             del new[key]
 
-    if BLOCK_READS in rules:
-        new.pop(BLOCK_READS, None)
-
-        if BLOCK_READS in old:
-            new[BLOCK_READS] = old[BLOCK_READS]
+    for name in rules:
+        if name in SWITCHES or name == MODE:
+            for place in _places(name):
+                _store(updated, place, _stored(before, place))
 
     return updated
 
 
-def blocks_reads(data):
-    return data.get("permissions", {}).get(BLOCK_READS) is True
+def project_only(data):
+    """Return the tools that a setting keeps inside the project."""
+
+    settings = general_settings(data)
+    return {
+        tool for tool, name in (("Read", BLOCK_READS), ("Edit", BLOCK_WRITES))
+        if name in settings
+    }
 
 
 def blocked_needs(source, home, cwd, folder):
@@ -250,9 +403,8 @@ def recommended_access(data, blocking, home, folder):
         for rule in (f"Read({path})" for path in (*private, "~/.ssh/**"))
         if rule not in denied
     ])
-    updated.setdefault("permissions", {})[BLOCK_READS] = True
 
-    return updated
+    return change_setting(updated, BLOCK_READS, True)
 
 
 def find_conflicts(sources, home, cwd):

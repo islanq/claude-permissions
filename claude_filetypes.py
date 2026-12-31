@@ -4,8 +4,9 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from claude_drives import SystemPermissionManager
-from claude_permissions import ACTIONS
+from claude_permissions import preview_text
 from claude_rules import apply_changes
+from claude_settings import CHOICES, PRESETS
 from claude_theme import MONO_FONT, ScrolledText, keep_controls_visible
 
 
@@ -91,11 +92,11 @@ class FileTypePermissionManager(SystemPermissionManager):
         self.title("Claude Permission Manager")
         self.geometry("1250x820")
 
-        self.type_read = tk.StringVar(value="Unchanged")
-        self.type_edit = tk.StringVar(value="Unchanged")
+        self.type_read = tk.StringVar(value="No change")
+        self.type_edit = tk.StringVar(value="No change")
 
         self.type_scope = tk.StringVar(
-            value="Entire configuration scope"
+            value="Everything in this scope"
         )
 
         self.type_recursive = tk.BooleanVar(value=True)
@@ -123,7 +124,8 @@ class FileTypePermissionManager(SystemPermissionManager):
     def create_filetype_tab(self):
         self.type_tab = ttk.Frame(self.tabs, padding=12)
 
-        self.tabs.add(
+        self.tabs.insert(
+            self.help_tab,
             self.type_tab,
             text="  File types  "
         )
@@ -152,13 +154,13 @@ class FileTypePermissionManager(SystemPermissionManager):
 
         ttk.Button(
             self.type_controls,
-            text="Select all",
+            text="Check all",
             command=lambda: self.select_categories(True)
         ).pack(side="left")
 
         ttk.Button(
             self.type_controls,
-            text="Clear all",
+            text="Uncheck all",
             command=lambda: self.select_categories(False)
         ).pack(side="left", padx=5)
 
@@ -267,7 +269,7 @@ class FileTypePermissionManager(SystemPermissionManager):
 
         ttk.Label(
             right,
-            text="Apply permissions",
+            text="Change permissions",
             style="Heading.TLabel"
         ).pack(anchor="w", pady=(0, 10))
 
@@ -276,45 +278,40 @@ class FileTypePermissionManager(SystemPermissionManager):
             "Location",
             self.type_scope,
             (
-                "Entire configuration scope",
+                "Everything in this scope",
                 "Checked drives and folders"
             )
         )
 
         ttk.Checkbutton(
             right,
-            text="Include subfolders recursively",
+            text="Include subfolders",
             variable=self.type_recursive,
             command=self.update_type_preview
         ).pack(anchor="w", pady=10)
 
         self.make_dropdown(
             right,
-            "Read / Search",
+            "Read files",
             self.type_read,
-            ACTIONS
+            tuple(CHOICES)
         )
 
         self.make_dropdown(
             right,
-            "Edit / Create / Write",
+            "Edit files",
             self.type_edit,
-            ACTIONS
+            tuple(CHOICES)
         )
 
         presets = ttk.LabelFrame(
             right,
-            text="Permission presets",
+            text="Presets",
             padding=8
         )
         presets.pack(fill="x", pady=12)
 
-        for label, read, edit in (
-            ("Block", "Deny", "Deny"),
-            ("No edits", "Unchanged", "Deny"),
-            ("Ask", "Ask", "Ask"),
-            ("Reset", "Default", "Default")
-        ):
+        for label, read, edit in PRESETS:
             ttk.Button(
                 presets,
                 text=label,
@@ -329,7 +326,7 @@ class FileTypePermissionManager(SystemPermissionManager):
 
         ttk.Label(
             right,
-            text="Generated rules",
+            text="Rule preview",
             style="Heading.TLabel"
         ).pack(anchor="w", pady=(10, 5))
 
@@ -449,13 +446,13 @@ class FileTypePermissionManager(SystemPermissionManager):
     def get_type_prefixes(self):
         recursive = self.type_recursive.get()
 
-        if self.type_scope.get() == "Entire configuration scope":
+        if self.type_scope.get() == "Everything in this scope":
 
             if self.global_mode:
                 if not recursive:
                     raise ValueError(
-                        "All-drive matching requires recursion. "
-                        "Select individual drives for root-only rules."
+                        "To cover all drives, include subfolders. To leave them "
+                        "out, check single drives in File explorer."
                     )
 
                 return ["//**/"]
@@ -501,12 +498,12 @@ class FileTypePermissionManager(SystemPermissionManager):
                 pattern = f"{prefix}{name}"
 
                 for tool, action in (
-                    ("Read", self.type_read.get()),
-                    ("Edit", self.type_edit.get())
+                    ("Read", CHOICES[self.type_read.get()]),
+                    ("Edit", CHOICES[self.type_edit.get()])
                 ):
-                    if action != "Unchanged":
+                    if action != "unchanged":
                         changes.add((
-                            action.lower(),
+                            action,
                             f"{tool}({pattern})"
                         ))
 
@@ -536,19 +533,15 @@ class FileTypePermissionManager(SystemPermissionManager):
                 f"{len(changes)} rules"
             )
 
-            text = "\n".join(
-                f"{action.upper():<9} {rule}"
-                for action, rule in changes
-            )
+            text = preview_text(changes)
 
             if not text:
                 text = (
-                    "Select file types and configure "
-                    "read or edit permissions."
+                    "Check file types, then choose permissions."
                 )
 
         except (ValueError, OSError) as error:
-            self.type_status.set("Selection requires attention")
+            self.type_status.set("Something needs a change")
             text = str(error)
 
         self.type_preview.configure(state="normal")
@@ -559,8 +552,8 @@ class FileTypePermissionManager(SystemPermissionManager):
     def apply_type_rules(self):
         if self.settings_path is None:
             messagebox.showerror(
-                "Settings unavailable",
-                "Load a valid configuration first."
+                "No settings",
+                "Open a project with valid settings first."
             )
             return
 
@@ -569,21 +562,21 @@ class FileTypePermissionManager(SystemPermissionManager):
 
             if not changes:
                 messagebox.showinfo(
-                    "No changes",
-                    "Select extensions and permissions first."
+                    "Nothing to apply",
+                    "Check file types and choose a permission."
                 )
                 return
 
             if (
                 self.global_mode
                 and self.type_scope.get()
-                == "Entire configuration scope"
+                == "Everything in this scope"
             ):
                 approved = messagebox.askyesno(
                     "Global file type permissions",
-                    f"These {len(changes)} rule operations "
-                    f"apply across all drives and projects.\n\n"
-                    f"Continue to review?",
+                    f"These {len(changes)} rule changes apply to all "
+                    f"drives and projects.\n\n"
+                    f"Continue to review changes?",
                     icon="warning"
                 )
 

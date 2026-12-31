@@ -1,0 +1,337 @@
+"""The help window and the general settings window."""
+
+import os
+import tkinter as tk
+import webbrowser
+
+from tkinter import filedialog, messagebox, ttk
+
+from claude_help import TOPICS
+from claude_rules import (
+    MODE, additional_directories, change_setting,
+    directory_key, general_settings
+)
+from claude_settings import DIRECTORY_DOCS, MODE_DOCS, MODES, OPTIONS
+from claude_theme import UI_FONT, ScrolledText
+from claude_views import doc_link, make_modal
+
+
+class HelpView(ttk.Frame):
+    """Help topics on the left and the chosen one on the right."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+
+        self.topics = ttk.Treeview(
+            self, show="tree", selectmode="browse", height=len(TOPICS)
+        )
+        self.topics.column("#0", width=230, stretch=False)
+        self.topics.pack(side="left", fill="y", padx=(0, 10))
+
+        for topic in TOPICS:
+            self.topics.insert("", "end", iid=topic.title, text=topic.title)
+
+        self.links = ttk.Frame(self)
+        self.links.pack(side="bottom", fill="x", pady=(8, 0))
+
+        self.text = ScrolledText(
+            self, font=(UI_FONT, 10), wrap="word", padx=18, pady=12,
+            state="disabled"
+        )
+        self.text.tag_configure(
+            "heading", font=(UI_FONT, 11, "bold"), spacing1=6, spacing3=3
+        )
+        self.text.pack(fill="both", expand=True)
+
+        self.topics.bind("<<TreeviewSelect>>", self.show_selected)
+        self.show(TOPICS[0].title)
+
+    def show(self, title):
+        self.topics.selection_set(title)
+        self.topics.focus(title)
+        self.display(next(t for t in TOPICS if t.title == title))
+
+    def show_selected(self, event):
+        for title in self.topics.selection():
+            self.show_if_new(title)
+
+    def show_if_new(self, title):
+        if title != self.shown:
+            self.display(next(t for t in TOPICS if t.title == title))
+
+    def display(self, topic):
+        self.shown = topic.title
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+
+        for line in topic.text.strip().splitlines():
+            heading = line.startswith("# ")
+            self.text.insert(
+                "end", line.removeprefix("# ") + "\n",
+                ("heading",) if heading else ()
+            )
+
+        self.text.configure(state="disabled")
+
+        for child in self.links.winfo_children():
+            child.destroy()
+
+        ttk.Label(
+            self.links, text="Claude Code docs:", style="Muted.TLabel"
+        ).pack(side="left")
+
+        for title, url in topic.links:
+            doc_link(self.links, title, url).pack(side="left", padx=(8, 0))
+
+
+class HelpWindow(tk.Toplevel):
+
+    def __init__(self, parent, title):
+        super().__init__(parent)
+
+        self.title("Help")
+        self.geometry("900x620")
+        self.minsize(700, 420)
+        self.transient(parent)
+
+        self.view = HelpView(self)
+        self.view.pack(fill="both", expand=True, padx=12, pady=12)
+
+        if title:
+            self.view.show(title)
+
+        self.bind("<Escape>", self.close)
+
+    def close(self, event=None):
+        self.destroy()
+        return "break"
+
+
+class GeneralSettingsDialog(tk.Toplevel):
+    """Changes Claude Code settings that are not tied to a file or folder."""
+
+    def __init__(self, parent, data, label, path, on_review, on_help):
+        super().__init__(parent)
+
+        self.data = data
+        self.on_review = on_review
+        self.current = general_settings(data)
+        self.directories = additional_directories(data)
+
+        self.title("General Claude settings")
+        self.resizable(False, False)
+        self.transient(parent)
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+
+        ttk.Label(
+            body, text=f"General Claude settings ({label})",
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+        ttk.Label(
+            body, text=str(path), style="Accent.TLabel", wraplength=760
+        ).pack(anchor="w", pady=(2, 8))
+
+        self.create_switches(body)
+        self.create_mode(body, everywhere=label == "Global")
+        self.create_directories(body, label)
+        self.create_buttons(body, on_help)
+
+        self.bind("<Escape>", lambda event: self.destroy())
+        make_modal(self)
+        self.focus_set()
+
+    def create_switches(self, body):
+        self.switches = {}
+
+        for option in OPTIONS:
+            self.switches[option.name] = variable = tk.BooleanVar(
+                self, option.name in self.current
+            )
+            row = ttk.Frame(body)
+            row.pack(fill="x", pady=(4, 0))
+
+            box = ttk.Checkbutton(row, text=option.title, variable=variable)
+            box.pack(side="left")
+
+            # It would look protected without being so. A saved one can
+            # still be turned off.
+            if (
+                option.name == "sandbox.enabled" and os.name == "nt"
+                and not variable.get()
+            ):
+                box.state(["disabled"])
+
+            doc_link(row, "Learn more", option.doc).pack(side="right")
+
+            ttk.Label(
+                body, text=option.text, style="Muted.TLabel", wraplength=730
+            ).pack(anchor="w", padx=(22, 0))
+
+    def create_mode(self, body, everywhere):
+        current = self.current.get(MODE)
+
+        # The label of each mode that can be chosen. None is no setting.
+        self.mode_labels = {None: "Default"} | {
+            name: mode.name for name, mode in MODES.items()
+            if name == current or (
+                name != "bypassPermissions"
+                and (everywhere or not mode.global_only)
+            )
+        }
+
+        if current and current not in self.mode_labels:
+            self.mode_labels[current] = current
+
+        self.mode = tk.StringVar(self, self.mode_labels[current])
+        self.mode_text = tk.StringVar(self)
+
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(12, 0))
+        ttk.Label(row, text="Permission mode for new sessions").pack(
+            side="left"
+        )
+        ttk.Combobox(
+            row, textvariable=self.mode, state="readonly", width=16,
+            values=tuple(self.mode_labels.values())
+        ).pack(side="left", padx=10)
+        doc_link(row, "Learn more", MODE_DOCS).pack(side="right")
+
+        ttk.Label(
+            body, textvariable=self.mode_text, style="Muted.TLabel",
+            wraplength=730
+        ).pack(anchor="w", padx=(22, 0), pady=(2, 0))
+
+        self.mode.trace_add("write", self.explain_mode)
+        self.explain_mode()
+
+    def chosen_mode(self):
+        return next(
+            name for name, label in self.mode_labels.items()
+            if label == self.mode.get()
+        )
+
+    def explain_mode(self, *args):
+        mode = self.chosen_mode()
+        self.mode_text.set(
+            MODES[mode].text if mode in MODES
+            else "Other settings files, or Claude Code itself, decide."
+        )
+
+    def create_directories(self, body, label):
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(12, 0))
+        ttk.Label(
+            row, text="Additional folders that Claude can use like the project"
+        ).pack(side="left")
+        doc_link(row, "Learn more", DIRECTORY_DOCS).pack(side="right")
+
+        note = (
+            "Needed to reach other folders while the blocks above are on."
+        )
+
+        if label != "Global":
+            note += (
+                " For the blocks, folders in project settings may not count. "
+                "Add them to the global settings instead."
+            )
+
+        ttk.Label(
+            body, text=note, style="Muted.TLabel", wraplength=730
+        ).pack(anchor="w", padx=(22, 0), pady=(2, 4))
+
+        frame = ttk.Frame(body)
+        frame.pack(fill="x", padx=(22, 0))
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="right", fill="y", padx=(8, 0))
+        ttk.Button(
+            buttons, text="Add folder...", command=self.choose_directory
+        ).pack(fill="x")
+        ttk.Button(
+            buttons, text="Remove", command=self.remove_selected
+        ).pack(fill="x", pady=4)
+
+        scroll = ttk.Scrollbar(frame)
+        self.folder_list = ttk.Treeview(
+            frame, show="tree", height=3, yscrollcommand=scroll.set
+        )
+        scroll.configure(command=self.folder_list.yview)
+        scroll.pack(side="right", fill="y")
+        self.folder_list.pack(fill="x", expand=True)
+        self.show_directories()
+
+    def create_buttons(self, body, on_help):
+        bar = ttk.Frame(body)
+        bar.pack(fill="x", pady=(14, 0))
+
+        ttk.Button(bar, text="Help", command=on_help).pack(side="left")
+        ttk.Button(
+            bar, text="Review changes...", command=self.review
+        ).pack(side="right")
+        ttk.Button(
+            bar, text="Cancel", command=self.destroy
+        ).pack(side="right", padx=8)
+
+    def show_directories(self):
+        self.folder_list.delete(*self.folder_list.get_children())
+
+        for index, folder in enumerate(self.directories):
+            self.folder_list.insert("", "end", iid=str(index), text=folder)
+
+    def choose_directory(self):
+        folder = filedialog.askdirectory(
+            parent=self, title="Choose a folder Claude can use"
+        )
+
+        if folder:
+            self.add_directory(os.path.normpath(folder))
+
+    def add_directory(self, folder):
+        if folder not in self.directories:
+            self.directories.append(folder)
+            self.show_directories()
+
+    def remove_selected(self):
+        self.remove_directories([
+            self.directories[int(item)]
+            for item in self.folder_list.selection()
+        ])
+
+    def remove_directories(self, folders):
+        self.directories = [
+            folder for folder in self.directories if folder not in folders
+        ]
+        self.show_directories()
+
+    def result(self):
+        """Return the settings with only the changed choices applied."""
+
+        wanted = {
+            name: True for name, variable in self.switches.items()
+            if variable.get()
+        } | {directory_key(folder): True for folder in self.directories}
+
+        if self.chosen_mode():
+            wanted[MODE] = self.chosen_mode()
+
+        updated = self.data
+
+        for name in dict.fromkeys((*self.current, *wanted)):
+            if self.current.get(name) != wanted.get(name):
+                updated = change_setting(updated, name, wanted.get(name))
+
+        return updated
+
+    def review(self):
+        updated = self.result()
+
+        if updated == self.data:
+            messagebox.showinfo(
+                "No changes", "Change a setting first.", parent=self
+            )
+            return
+
+        self.destroy()
+        self.on_review(updated)
