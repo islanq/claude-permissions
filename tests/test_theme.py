@@ -158,7 +158,9 @@ class SmallestWindow(AppTestCase):
             with self.subTest(widget=str(widget)):
                 self.assertTrue(widget.winfo_ismapped())
                 self.assertGreaterEqual(
-                    widget.winfo_width(), widget.winfo_reqwidth()
+                    widget.winfo_width(), widget.winfo_reqwidth(),
+                    f"window {app.winfo_width()}, "
+                    f"screen {app.winfo_screenwidth()}"
                 )
                 self.assertGreaterEqual(
                     widget.winfo_height(), widget.winfo_reqheight()
@@ -167,6 +169,27 @@ class SmallestWindow(AppTestCase):
         app.tabs.select(app.editor)
         app.update()
         self.assertGreater(app.preview.winfo_height(), 30)
+
+    def test_resizing_makes_room_for_the_buttons_on_the_left(self):
+        app = self.open_app()
+        app.deiconify()
+
+        for tab, controls in (
+            (app.editor, app.tree_controls), (app.type_tab, app.type_controls)
+        ):
+            app.tabs.select(tab)
+            app.geometry("{}x{}".format(*app.minsize()))
+            app.update()
+
+            split = controls.master.master
+            split.sashpos(0, 120)
+            app.update()
+            app.geometry(f"{app.winfo_width() + 20}x{app.winfo_height()}")
+            app.update()
+
+            self.assertGreaterEqual(
+                controls.winfo_width(), controls.winfo_reqwidth()
+            )
 
 
 class ExtensionLists(AppTestCase):

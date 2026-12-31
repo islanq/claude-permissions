@@ -1,3 +1,4 @@
+import faulthandler
 import json
 import os
 import tempfile
@@ -11,6 +12,10 @@ class AppTestCase(unittest.TestCase):
     """Run the real app against a throwaway home folder and project."""
 
     def setUp(self):
+        # A window that never settles would otherwise hang the whole run.
+        faulthandler.dump_traceback_later(60, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
 

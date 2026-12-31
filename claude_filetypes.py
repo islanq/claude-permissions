@@ -6,7 +6,7 @@ from tkinter import ttk, messagebox
 from claude_drives import SystemPermissionManager
 from claude_permissions import ACTIONS
 from claude_rules import apply_changes
-from claude_theme import MONO_FONT, ScrolledText
+from claude_theme import MONO_FONT, ScrolledText, keep_controls_visible
 
 
 FILE_TYPES = {
@@ -148,6 +148,7 @@ class FileTypePermissionManager(SystemPermissionManager):
 
         self.type_controls = ttk.Frame(left)
         self.type_controls.pack(fill="x", pady=(0, 8))
+        keep_controls_visible(split, self.type_controls, 8)
 
         ttk.Button(
             self.type_controls,

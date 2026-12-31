@@ -470,6 +470,7 @@ class PermissionManager(tk.Tk):
 
         self.tree_controls = ttk.Frame(left)
         self.tree_controls.pack(side="bottom", fill="x", pady=(8, 0))
+        claude_theme.keep_controls_visible(split, self.tree_controls, 5)
 
         ttk.Button(
             self.tree_controls,

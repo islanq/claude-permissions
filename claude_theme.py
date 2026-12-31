@@ -173,6 +173,18 @@ def apply_theme(root, palette):
     style_widgets(root, palette)
 
 
+def keep_controls_visible(split, controls, padding):
+    """Widen the left pane when its buttons do not fit after a resize."""
+
+    def adjust():
+        needed = controls.winfo_reqwidth() + 2 * padding
+
+        if split.winfo_exists() and split.sashpos(0) < needed:
+            split.sashpos(0, needed)
+
+    split.bind("<Configure>", lambda event: split.after_idle(adjust))
+
+
 def checkbox_images(root, palette):
     """Draw the tree's checkboxes as {checked: image}."""
 
