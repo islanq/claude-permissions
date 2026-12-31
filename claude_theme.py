@@ -27,8 +27,8 @@ else:
     # The usual fonts are wider and taller than on Windows.
     MINIMUM_SIZE = (1240, 800)
 
-# The height in pixels of normal text, which MINIMUM_SIZE is meant for.
-NORMAL_TEXT = 13 if sys.platform == "darwin" else 12
+# The font size of normal text, which MINIMUM_SIZE is meant for.
+NORMAL_TEXT = {"win32": 9, "darwin": 13}.get(sys.platform, 10)
 
 # Room for the window's own frame and the taskbar.
 SCREEN_MARGIN = (16, 80)
@@ -225,7 +225,7 @@ def minimum_size(root):
 
     current = font.nametofont("TkDefaultFont", root)
     normal = current.copy()
-    normal.configure(size=-NORMAL_TEXT)
+    normal.configure(size=NORMAL_TEXT)
     sample = "The quick brown fox jumps over the lazy dog"
 
     growth = (
