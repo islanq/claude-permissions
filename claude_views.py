@@ -16,9 +16,9 @@ from claude_rules import (
 )
 from claude_settings import (
     ACCESS, DEFAULT, DOCS, KEY, PROJECT_ONLY, access_text, explain_setting,
-    permission_name, setting_reach
+    permission_name, setting_reach, PRESETS
 )
-from claude_theme import UI_FONT
+from claude_theme import primary_button
 
 
 # A rule prepared for display. "path" uses the operating system's style, and
@@ -42,9 +42,9 @@ def count_of(number, noun):
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-def doc_link(parent, title, url):
+def doc_link(parent, title, url, style="Link.TButton"):
     return ttk.Button(
-        parent, text=title, style="Link.TButton", cursor="hand2",
+        parent, text=title, style=style, cursor="hand2",
         command=lambda: webbrowser.open(url)
     )
 
@@ -79,6 +79,23 @@ def shorten(path, limit=44):
         return path
 
     return f"{path[:limit // 3]}…{path[-(limit - limit // 3 - 1):]}"
+
+
+class PresetButtons(ttk.Frame):
+    """Buttons that fill in both permissions at once."""
+
+    def __init__(self, parent, on_choose):
+        super().__init__(parent)
+
+        for column, (name, read, edit) in enumerate(PRESETS):
+            self.columnconfigure(column, weight=1, uniform="preset")
+            ttk.Button(
+                self, text=name,
+                command=lambda read=read, edit=edit: on_choose(read, edit)
+            ).grid(
+                row=0, column=column, sticky="ew",
+                padx=(0 if column == 0 else 5, 0)
+            )
 
 
 class FolderSummary(ttk.Frame):
@@ -564,7 +581,8 @@ def explain_change(change, tool, path, limited):
         text = verb.format(target)
     else:
         verb = {
-            "deny": "Stops blocking {}.", "ask": "Stops always asking before {}.",
+            "deny": "Stops blocking {}.",
+            "ask": "Stops always asking before {}.",
             "allow": "Stops allowing {} without asking."
         }[before[0]]
         text = verb.format(target)
@@ -918,25 +936,7 @@ class ReviewDialog(tk.Toplevel):
 
         ttk.Label(bar, textvariable=self.count).pack(side="left")
 
-        # macOS ignores button backgrounds, so white text would be unreadable.
-        native = self.tk.call("tk", "windowingsystem") == "aqua"
-        colors = {} if native else {
-            "background": "#16803C",
-            "foreground": "white",
-            "activebackground": "#116530",
-            "activeforeground": "white"
-        }
-
-        self.save_button = tk.Button(
-            bar,
-            command=self.save,
-            **colors,
-            font=(UI_FONT, 10, "bold"),
-            relief="flat",
-            cursor="hand2",
-            padx=20,
-            pady=7
-        )
+        self.save_button = primary_button(bar, command=self.save)
         self.save_button.pack(side="right")
 
         ttk.Button(
@@ -1236,8 +1236,8 @@ class ReviewDialog(tk.Toplevel):
 
         text = (
             "Blocked wins over Asks first, and Asks first over Allowed, across "
-            "global, shared and personal settings. Corrections apply to the selected rows, or "
-            "to all of them."
+            "global, shared and personal settings. Corrections apply to the "
+            "selected rows, or to all of them."
         )
 
         others = sorted(
@@ -1327,7 +1327,9 @@ class ManualEntryDialog(tk.Toplevel):
         ttk.Button(
             buttons, text="Cancel", command=self.destroy
         ).pack(side="left", padx=8)
-        ttk.Button(buttons, text="Add", command=self.add).pack(side="left")
+        primary_button(
+            buttons, text="Add", command=self.add
+        ).pack(side="left")
 
         self.bind("<Return>", lambda event: self.add())
         self.bind("<Escape>", lambda event: self.destroy())

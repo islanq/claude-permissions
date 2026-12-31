@@ -30,9 +30,6 @@ class SystemPermissionManager(PermissionManager):
 
         super().__init__()
 
-        self.title("Claude Permission Manager — System Explorer")
-        self.geometry("1200x780")
-
         self.load_system()
 
     def create_toolbar(self, toolbar):

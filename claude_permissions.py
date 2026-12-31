@@ -17,6 +17,7 @@ import claude_theme
 from claude_dialogs import GeneralSettingsDialog, HelpView, HelpWindow
 from claude_help import DOCS_MENU, TOPICS
 from claude_import import check_locations, merge_import, read_import
+from claude_menus import MenuBar
 from claude_rules import (
     BLOCK_READS,
     DIRECTORIES,
@@ -39,12 +40,13 @@ from claude_rules import (
     user_folder,
 )
 from claude_settings import (
-    ACCESS, CHOICES, PRESETS, access_text, describe_setting
+    ACCESS, CHOICES, access_text, describe_setting
 )
 from claude_theme import ScrolledText
 from claude_views import (
     FolderSummary,
     ManualEntryDialog,
+    PresetButtons,
     ReviewDialog,
     RuleRow,
     RulesView,
@@ -147,6 +149,7 @@ class PermissionManager(tk.Tk):
         self.title("Claude Permission Manager")
         self.geometry("1100x720")
         self.minsize(*claude_theme.MINIMUM_SIZE)
+        self.window_icons = claude_theme.set_window_icon(self)
 
         self.project = None
         self.settings_path = None
@@ -215,11 +218,10 @@ class PermissionManager(tk.Tk):
         self.apply_rule_colors()
 
     def create_menu(self):
-        # The native Windows menu bar cannot be dark, so use buttons.
-        bar = ttk.Frame(self, padding=(10, 4, 10, 0))
+        bar = self.menu_bar = MenuBar(self)
         bar.pack(fill="x")
 
-        file_menu = self.add_menu(bar, "File")
+        file_menu = bar.add("File")
         file_menu.add_command(
             label="Open project...",
             command=self.open_project
@@ -244,9 +246,7 @@ class PermissionManager(tk.Tk):
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.destroy)
 
-        permissions = self.permissions_menu = self.add_menu(
-            bar, "Permissions"
-        )
+        permissions = self.permissions_menu = bar.add("Permissions")
         permissions.add_command(
             label="Current permissions",
             command=lambda: self.tabs.select(1)
@@ -261,7 +261,7 @@ class PermissionManager(tk.Tk):
             command=self.apply_recommended_access
         )
 
-        settings = self.add_menu(bar, "Settings")
+        settings = bar.add("Settings")
         settings.add_command(
             label="General Claude settings...",
             command=self.open_general_settings
@@ -277,7 +277,7 @@ class PermissionManager(tk.Tk):
                 label=label, command=lambda url=url: webbrowser.open(url)
             )
 
-        view = self.add_menu(bar, "View")
+        view = bar.add("View")
 
         for theme in claude_theme.THEMES:
             view.add_radiobutton(
@@ -300,7 +300,7 @@ class PermissionManager(tk.Tk):
                 command=lambda choice=choice: self.set_rule_colors(choice)
             )
 
-        help_menu = self.add_menu(bar, "Help")
+        help_menu = bar.add("Help")
 
         for topic in TOPICS:
             help_menu.add_command(
@@ -321,15 +321,6 @@ class PermissionManager(tk.Tk):
         self.bind("<Control-o>", lambda event: self.open_project())
         self.bind("<Control-f>", lambda event: self.search_rules())
         self.bind("<F5>", lambda event: self.reload_settings())
-
-    @staticmethod
-    def add_menu(bar, label):
-        button = ttk.Menubutton(bar, text=label)
-        button.pack(side="left")
-
-        menu = tk.Menu(button, tearoff=False)
-        button.configure(menu=menu)
-        return menu
 
     def create_layout(self):
         header = ttk.Frame(self, padding=15)
@@ -418,7 +409,7 @@ class PermissionManager(tk.Tk):
         split.pack(fill="both", expand=True)
 
         left = ttk.Frame(split, padding=5)
-        right = ttk.Frame(split, padding=12)
+        right = ttk.Frame(split, padding=(12, 5))
 
         split.add(left, weight=3)
         split.add(right, weight=2)
@@ -490,7 +481,7 @@ class PermissionManager(tk.Tk):
         self.tree.bind("<space>", self.toggle_highlighted)
 
         # Packed first so a small window never hides it.
-        self.apply_button = ttk.Button(
+        self.apply_button = claude_theme.primary_button(
             right,
             text="Review and apply permissions",
             command=self.apply_rules
@@ -553,19 +544,10 @@ class PermissionManager(tk.Tk):
             command=self.update_preview
         ).pack(anchor="w", pady=10)
 
-        self.presets = ttk.LabelFrame(
-            right,
-            text="Presets",
-            padding=8
-        )
-        self.presets.pack(fill="x", pady=(0, 12))
+        ttk.Label(right, text="Presets").pack(anchor="w", pady=(0, 3))
 
-        for name, read, edit in PRESETS:
-            ttk.Button(
-                self.presets,
-                text=name,
-                command=lambda r=read, e=edit: self.preset(r, e)
-            ).pack(side="left", expand=True, fill="x", padx=2)
+        self.presets = PresetButtons(right, self.preset)
+        self.presets.pack(fill="x", pady=(0, 14))
 
         ttk.Label(
             right,
@@ -1274,10 +1256,11 @@ class PermissionManager(tk.Tk):
         mode = general_settings(self.data).get("defaultMode")
 
         self.summary.set(
-            f"{self.settings_path}\n"
-            f"Permission mode: {access_text([f'mode:{mode}'] if mode else [])}"
-            "       "
-            + "     |     ".join(counts)
+            "    ".join((
+                "Permission mode: "
+                f"{access_text([f'mode:{mode}'] if mode else [])}",
+                *counts
+            ))
             + self.blocked_summary()
         )
 

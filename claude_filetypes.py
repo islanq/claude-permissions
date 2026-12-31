@@ -6,8 +6,11 @@ from tkinter import ttk, messagebox
 from claude_drives import SystemPermissionManager
 from claude_permissions import preview_text
 from claude_rules import apply_changes
-from claude_settings import CHOICES, PRESETS
-from claude_theme import MONO_FONT, ScrolledText, keep_controls_visible
+from claude_settings import CHOICES
+from claude_theme import (
+    MONO_FONT, ScrolledText, keep_controls_visible, primary_button
+)
+from claude_views import PresetButtons
 
 
 FILE_TYPES = {
@@ -136,8 +139,8 @@ class FileTypePermissionManager(SystemPermissionManager):
         )
         split.pack(fill="both", expand=True)
 
-        left = ttk.Frame(split, padding=8)
-        right = ttk.Frame(split, padding=12)
+        left = ttk.Frame(split, padding=(8, 5))
+        right = ttk.Frame(split, padding=(12, 5))
 
         split.add(left, weight=3)
         split.add(right, weight=2)
@@ -146,7 +149,7 @@ class FileTypePermissionManager(SystemPermissionManager):
             left,
             text="File type categories",
             style="Heading.TLabel"
-        ).pack(anchor="w", pady=(0, 8))
+        ).pack(anchor="w", pady=(0, 10))
 
         self.type_controls = ttk.Frame(left)
         self.type_controls.pack(fill="x", pady=(0, 8))
@@ -249,12 +252,12 @@ class FileTypePermissionManager(SystemPermissionManager):
                 fill="x"
             )
 
-        custom = ttk.LabelFrame(
-            left,
-            text="Custom extensions",
-            padding=10
-        )
+        custom = ttk.Frame(left)
         custom.pack(fill="x", pady=(12, 0))
+
+        ttk.Label(custom, text="Custom extensions").pack(
+            anchor="w", pady=(0, 3)
+        )
 
         ttk.Entry(
             custom,
@@ -304,19 +307,8 @@ class FileTypePermissionManager(SystemPermissionManager):
             tuple(CHOICES)
         )
 
-        presets = ttk.LabelFrame(
-            right,
-            text="Presets",
-            padding=8
-        )
-        presets.pack(fill="x", pady=12)
-
-        for label, read, edit in PRESETS:
-            ttk.Button(
-                presets,
-                text=label,
-                command=lambda r=read, e=edit: self.type_preset(r, e)
-            ).pack(side="left", expand=True, fill="x", padx=2)
+        ttk.Label(right, text="Presets").pack(anchor="w", pady=(12, 3))
+        PresetButtons(right, self.type_preset).pack(fill="x", pady=(0, 8))
 
         ttk.Label(
             right,
@@ -338,7 +330,7 @@ class FileTypePermissionManager(SystemPermissionManager):
             state="disabled"
         )
 
-        self.type_apply_button = ttk.Button(
+        self.type_apply_button = primary_button(
             right,
             text="Review and apply file type permissions",
             command=self.apply_type_rules
