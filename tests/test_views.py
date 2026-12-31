@@ -98,7 +98,7 @@ class FolderSummaryPanel(AppTestCase):
         self.assertEqual(panel.title.get(), str(folder))
         self.assertIn("Allowed", panel.read_text.get())
         self.assertIn("Personal", panel.read_text.get())
-        self.assertIn("Denied", panel.edit_text.get())
+        self.assertIn("Blocked", panel.edit_text.get())
         self.assertIn("Global", panel.edit_text.get())
         self.assertIn("1 rule", panel.inside_text.get())
 
@@ -126,7 +126,7 @@ class FolderSummaryPanel(AppTestCase):
         app = self.open_app()
         self.highlight(app, self.project)
 
-        self.assertIn("No rule", app.folder_summary.read_text.get())
+        self.assertIn("Default", app.folder_summary.read_text.get())
         self.assertTrue(
             app.folder_summary.button.instate(["disabled"])
         )
@@ -170,12 +170,12 @@ class RulesOverview(AppTestCase):
         app = self.open_rules()
         app.rules.grouped.set(False)
 
-        app.rules.sort_by("action")
+        app.rules.sort_by("access")
         self.assertEqual(
             [row.action for row in app.rules.visible_rows()],
             ["deny", "deny", "allow", "allow"]
         )
-        app.rules.sort_by("action")
+        app.rules.sort_by("access")
         self.assertEqual(app.rules.visible_rows()[0].action, "allow")
 
         app.rules.sort_by("rule")
@@ -269,7 +269,7 @@ class ManualEntries(AppTestCase):
         self.write_settings(self.home, {"deny": [f"Read({self.root})"]})
         app = self.open_app(project=False)
         app.add_manual_path(str(self.drive))
-        app.read_action.set("Deny")
+        app.read_action.set("Block")
 
         with mock.patch.object(app, "confirm_save") as confirm, \
                 mock.patch("tkinter.messagebox.askyesno", return_value=True):
@@ -284,7 +284,7 @@ class ManualEntries(AppTestCase):
         for project in (True, False):
             app = self.open_app(project=project)
             app.add_manual_path(str(self.drive / "Photos"))
-            app.read_action.set("Deny")
+            app.read_action.set("Block")
 
             with self.subTest(project=project):
                 self.assertEqual(
@@ -305,7 +305,7 @@ class ManualEntries(AppTestCase):
         app = self.open_app()
         app.add_manual_path(str(self.drive / "Photos"))
         app.recursive.set(False)
-        app.read_action.set("Deny")
+        app.read_action.set("Block")
 
         with self.assertRaisesRegex(ValueError, "not available"):
             app.proposed_changes()
@@ -333,7 +333,7 @@ class ManualEntries(AppTestCase):
         app.add_manual_path(str(self.drive / "Photos"))
         app.type_scope.set("Checked drives and folders")
         app.custom_extensions.set("raw")
-        app.type_preset("Deny", "Unchanged")
+        app.type_preset("Block", "No change")
 
         self.assertEqual(
             app.proposed_type_changes(),

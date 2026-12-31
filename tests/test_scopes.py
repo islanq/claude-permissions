@@ -242,7 +242,7 @@ class SettingsLocations(AppTestCase):
         self.assertTrue(pattern.startswith("//"), pattern)
 
         app.custom_extensions.set("png")
-        app.type_preset("Deny", "Unchanged")
+        app.type_preset("Block", "No change")
         (_, rule), = app.proposed_type_changes()
         self.assertTrue(rule.startswith("Read(//"), rule)
 

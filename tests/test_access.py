@@ -292,7 +292,7 @@ class RecommendedMenu(AppTestCase):
         app = self.open_app(project=False)
 
         for choice in ("Markers", "Rows"):
-            app.rules.sort_by("action")
+            app.rules.sort_by("access")
             app.set_rule_colors(choice)
 
         for item, row in app.rules.row_items.items():

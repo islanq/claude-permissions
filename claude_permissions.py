@@ -1,9 +1,12 @@
 import hashlib
 import json
 import os
+import re
 import shutil
+import subprocess
 import tempfile
 import tkinter as tk
+import webbrowser
 
 from datetime import datetime
 from pathlib import Path
@@ -11,23 +14,32 @@ from tkinter import ttk, filedialog, messagebox
 
 import claude_theme
 
+from claude_dialogs import GeneralSettingsDialog, HelpView, HelpWindow
+from claude_help import DOCS_MENU, TOPICS
+from claude_import import check_locations, merge_import, read_import
 from claude_rules import (
     BLOCK_READS,
+    DIRECTORIES,
     RULE_TYPES,
     Source,
     absolute_location,
     apply_changes,
     blocked_needs,
-    blocks_reads,
     check_literal,
     describe_rule,
     diff_rules,
     find_conflicts,
     folder_access,
+    general_settings,
+    is_setting,
+    list_changes,
     parse_manual_path,
     recommended_access,
     remove_rules,
     user_folder,
+)
+from claude_settings import (
+    ACCESS, CHOICES, PRESETS, access_text, describe_setting
 )
 from claude_theme import ScrolledText
 from claude_views import (
@@ -36,11 +48,10 @@ from claude_views import (
     ReviewDialog,
     RuleRow,
     RulesView,
-    SETTING_DESCRIBED,
+    rule_text,
+    shorten,
 )
 
-
-ACTIONS = ("Unchanged", "Default", "Allow", "Ask", "Deny")
 
 # Backups kept for each settings file.
 BACKUP_LIMIT = 10
@@ -50,133 +61,17 @@ SETTINGS = {
     "Shared": "settings.json",
 }
 
-HELP_TEXT = """
-CLAUDE CODE PERMISSIONS
 
-USING THE EXPLORER
+def show_in_folder(path):
+    """Open the file manager, with a file selected where that works."""
 
-Select a row
-    Shows which rules decide access to that item.
-
-Check a row
-    Includes it when you apply permissions. Space
-    checks or unchecks the selected rows.
-
-Add path...
-    Adds a drive, folder or file that is not connected
-    or not listed. Entries last until you close the
-    app; rules you save from them are permanent.
-
-DEFAULT BEHAVIOR
-
-Read
-    Claude normally reads files within its working
-    directories without requesting confirmation.
-
-Edit
-    In default permission mode, modifications normally
-    require approval. Other permission modes can change
-    that behavior.
-
-No explicit rule
-    Existing inherited rules and the active permission
-    mode determine access.
-
-PERMISSION OPTIONS
-
-Unchanged
-    Leave existing rules untouched.
-
-Default
-    Remove the exact corresponding rule from this
-    settings file. Other matching rules remain active.
-
-Allow
-    Preapprove matching operations where permitted.
-
-Ask
-    Request confirmation for matching operations.
-
-Deny
-    Prevent matching operations through covered tools.
-
-PRECEDENCE
-
-    Deny > Ask > Allow
-
-A matching denial takes precedence over an allowance.
-
-Global, shared and personal rules are combined, and
-this order applies across all of them. A personal
-allow cannot override a global or shared deny.
-
-When you save, rules that would have no effect are
-listed with ways to correct them.
-
-CLAUDE'S OWN FOLDER
-
-Claude reads skills, memory, plans and saved results
-from .claude in your user folder. Denying the whole
-drive or home folder blocks them, and an allow rule
-cannot make an exception.
-
-Permissions > Apply recommended Claude access...
-    Replaces such rules in the global settings with
-    one setting that limits file reads to the project
-    and the files Claude Code needs. You can review
-    the changes before saving, and remove the setting
-    later under Current permissions.
-
-SCOPE
-
-Recursive
-    Applies to all contents at every depth.
-
-Without subfolders
-    Adds one rule for each file directly inside the
-    folder. Files created later are not covered.
-    A single wildcard is not used because it would
-    also match everything inside the subfolders.
-
-Individual files
-    Applies to the selected file path.
-
-CONFIGURATION FILES
-
-Personal
-    .claude/settings.local.json
-    Intended for personal project preferences.
-
-Shared
-    .claude/settings.json
-    Intended for project-wide settings. Its allow rules
-    apply only after you trust the workspace in Claude
-    Code. Its ask and deny rules always apply.
-
-Global
-    .claude/settings.json in your user folder, or in
-    CLAUDE_CONFIG_DIR if that is set. Applies to every
-    project.
-
-BACKUPS
-
-    The last 10 versions of each file are kept in
-    .claude/permission-manager-backups in your user
-    folder, outside the project.
-
-IMPORTANT
-
-Rules displayed here are from the selected settings
-file. User, managed, session, and other project rules
-can also affect effective permissions.
-
-Native rules do not provide complete filesystem
-isolation. Shell commands and external tools may
-still access restricted content.
-
-Start Claude Code from the selected project root
-so project-relative paths resolve as expected.
-"""
+    if os.name == "nt":
+        # Explorer reads its own command line, so quote only the path.
+        option = "" if path.is_dir() else "/select,"
+        subprocess.Popen(f'explorer {option}"{path}"')
+    else:
+        folder = path if path.is_dir() else path.parent
+        subprocess.Popen(["xdg-open", str(folder)])
 
 
 def is_link(path):
@@ -232,6 +127,15 @@ def back_up(path):
         old.unlink()
 
 
+def preview_text(changes):
+    """List (action, rule) changes under the names of the choices."""
+
+    names = {action: name for name, action in CHOICES.items()}
+    return "\n".join(
+        f"{names[action]:<10} {rule}" for action, rule in changes
+    )
+
+
 class PermissionManager(tk.Tk):
 
     # True when editing the user-level settings.
@@ -261,11 +165,11 @@ class PermissionManager(tk.Tk):
         self.kept_rules = set()
 
         self.location = tk.StringVar(
-            value="Select a project directory to begin."
+            value="Open a project folder to begin."
         )
         self.config = tk.StringVar(value="Personal")
-        self.read_action = tk.StringVar(value="Unchanged")
-        self.edit_action = tk.StringVar(value="Unchanged")
+        self.read_action = tk.StringVar(value="No change")
+        self.edit_action = tk.StringVar(value="No change")
         self.recursive = tk.BooleanVar(value=True)
         self.status = tk.StringVar(value="Ready")
         self.selection_text = tk.StringVar(value="Nothing selected")
@@ -324,6 +228,19 @@ class PermissionManager(tk.Tk):
             label="Reload settings",
             command=self.reload_settings
         )
+        file_menu.add_command(
+            label="Open settings folder",
+            command=self.open_settings_location
+        )
+        file_menu.add_separator()
+        file_menu.add_command(
+            label="Choose files...",
+            command=self.choose_files
+        )
+        file_menu.add_command(
+            label="Import project permissions...",
+            command=self.import_permissions
+        )
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.destroy)
 
@@ -335,10 +252,6 @@ class PermissionManager(tk.Tk):
             command=lambda: self.tabs.select(1)
         )
         permissions.add_command(
-            label="Permission behavior",
-            command=lambda: self.tabs.select(2)
-        )
-        permissions.add_command(
             label="View settings JSON",
             command=self.view_json
         )
@@ -347,6 +260,22 @@ class PermissionManager(tk.Tk):
             label="Apply recommended Claude access...",
             command=self.apply_recommended_access
         )
+
+        settings = self.add_menu(bar, "Settings")
+        settings.add_command(
+            label="General Claude settings...",
+            command=self.open_general_settings
+        )
+        settings.add_command(
+            label="About these settings",
+            command=lambda: self.open_help("General Claude settings")
+        )
+        settings.add_separator()
+
+        for label, url in DOCS_MENU[-2:]:
+            settings.add_command(
+                label=label, command=lambda url=url: webbrowser.open(url)
+            )
 
         view = self.add_menu(bar, "View")
 
@@ -370,6 +299,24 @@ class PermissionManager(tk.Tk):
                 value=choice,
                 command=lambda choice=choice: self.set_rule_colors(choice)
             )
+
+        help_menu = self.add_menu(bar, "Help")
+
+        for topic in TOPICS:
+            help_menu.add_command(
+                label=topic.title,
+                command=lambda title=topic.title: self.open_help(title)
+            )
+
+        help_menu.add_separator()
+
+        for label, url in DOCS_MENU:
+            help_menu.add_command(
+                label=label, command=lambda url=url: webbrowser.open(url)
+            )
+
+        # Also reaches the dialogs, which block the menus while open.
+        self.bind_all("<F1>", lambda event: self.open_help())
 
         self.bind("<Control-o>", lambda event: self.open_project())
         self.bind("<Control-f>", lambda event: self.search_rules())
@@ -423,21 +370,12 @@ class PermissionManager(tk.Tk):
 
         self.tabs.add(self.editor, text="  File explorer  ")
         self.tabs.add(self.overview, text="  Current permissions  ")
-        self.tabs.add(self.help_tab, text="  Default behavior  ")
+        self.tabs.add(self.help_tab, text="  Help  ")
 
         self.create_editor()
         self.create_overview()
 
-        help_box = ScrolledText(
-            self.help_tab,
-            font=(claude_theme.MONO_FONT, 11),
-            wrap="word",
-            padx=18,
-            pady=12
-        )
-        help_box.pack(fill="both", expand=True)
-        help_box.insert("1.0", HELP_TEXT)
-        help_box.configure(state="disabled")
+        HelpView(self.help_tab).pack(fill="both", expand=True)
 
     def create_toolbar(self, toolbar):
         ttk.Button(
@@ -451,7 +389,7 @@ class PermissionManager(tk.Tk):
             textvariable=self.location
         ).pack(side="left", padx=12, fill="x", expand=True)
 
-        ttk.Label(toolbar, text="Settings").pack(side="left")
+        ttk.Label(toolbar, text="Settings scope").pack(side="left")
 
         config_box = ttk.Combobox(
             toolbar,
@@ -506,6 +444,12 @@ class PermissionManager(tk.Tk):
             text="Add path...",
             command=self.open_manual_dialog
         ).pack(side="left")
+
+        ttk.Button(
+            self.tree_controls,
+            text="Choose files...",
+            command=self.choose_files
+        ).pack(side="left", padx=(5, 0))
 
         self.remove_manual_button = ttk.Button(
             self.tree_controls,
@@ -577,8 +521,8 @@ class PermissionManager(tk.Tk):
         choices.columnconfigure((0, 1), weight=1, uniform="choice")
 
         for column, (title, variable) in enumerate((
-            ("Read / Search", self.read_action),
-            ("Edit / Create / Write", self.edit_action)
+            ("Read files", self.read_action),
+            ("Edit files", self.edit_action)
         )):
             field = ttk.Frame(choices)
             field.grid(
@@ -593,7 +537,7 @@ class PermissionManager(tk.Tk):
             box = ttk.Combobox(
                 field,
                 textvariable=variable,
-                values=ACTIONS,
+                values=tuple(CHOICES),
                 state="readonly"
             )
             box.pack(fill="x")
@@ -611,17 +555,12 @@ class PermissionManager(tk.Tk):
 
         self.presets = ttk.LabelFrame(
             right,
-            text="Quick presets",
+            text="Presets",
             padding=8
         )
         self.presets.pack(fill="x", pady=(0, 12))
 
-        for name, read, edit in (
-            ("Block all", "Deny", "Deny"),
-            ("Read only", "Unchanged", "Deny"),
-            ("Ask first", "Ask", "Ask"),
-            ("Reset", "Default", "Default")
-        ):
+        for name, read, edit in PRESETS:
             ttk.Button(
                 self.presets,
                 text=name,
@@ -693,7 +632,7 @@ class PermissionManager(tk.Tk):
 
     def open_project(self):
         folder = filedialog.askdirectory(
-            title="Select Claude Code project root"
+            title="Choose the project folder"
         )
 
         if not folder:
@@ -800,6 +739,32 @@ class PermissionManager(tk.Tk):
         self.tree.focus(item)
         self.tree.selection_set(item)
 
+    def choose_files(self):
+        """Let the user pick single files, and check them."""
+
+        rejected = []
+
+        for name in filedialog.askopenfilenames(
+            title="Choose files to set permissions for",
+            initialdir=None if self.global_mode else self.project
+        ):
+            path = Path(name)
+
+            try:
+                if is_link(path) or path.resolve() != path:
+                    raise ValueError("Links are not supported.")
+
+                self.add_manual_path(str(path), folder=False)
+            except (OSError, ValueError) as error:
+                rejected.append(f"{path}\n{error}")
+
+        self.tabs.select(self.editor)
+
+        if rejected:
+            messagebox.showwarning(
+                "Some files cannot be used", "\n\n".join(rejected)
+            )
+
     def insert_manual(self, path):
         if self.manual_root is None:
             self.manual_root = self.tree.insert(
@@ -865,10 +830,10 @@ class PermissionManager(tk.Tk):
 
         if outside and any(
             source.permissions.get(BLOCK_READS) is True for source in sources
-        ):
+        ) and not self.is_additional(path, sources):
             problems.append(
-                "Claude's file tools cannot read outside the project, even "
-                "with an allow rule."
+                "A general setting blocks Claude's file tools from reading "
+                "outside the project, even with a rule that allows it."
             )
 
         self.folder_summary.show(
@@ -878,6 +843,25 @@ class PermissionManager(tk.Tk):
             self.active_label(),
             problems
         )
+
+    @staticmethod
+    def is_additional(path, sources):
+        """Check for a folder that lifts the block on outside files."""
+
+        for source in sources:
+            folders = source.permissions.get(DIRECTORIES)
+
+            # Claude Code does not count folders that a project shares.
+            if source.label == "Shared" or not isinstance(folders, list):
+                continue
+
+            for folder in folders:
+                if isinstance(folder, str) and path.is_relative_to(
+                    os.path.normpath(source.base / Path(folder).expanduser())
+                ):
+                    return True
+
+        return False
 
     def show_related_rules(self, path, rules):
         self.rules.show_only(rules, str(path))
@@ -950,7 +934,7 @@ class PermissionManager(tk.Tk):
             self.original_bytes = raw
             self.data = data
             self.settings_path = path
-            self.status.set(f"Configuration: {path}")
+            self.status.set(f"Settings file: {path}")
 
         except (OSError, ValueError) as error:
             messagebox.showerror("Settings error", str(error))
@@ -964,7 +948,7 @@ class PermissionManager(tk.Tk):
         for item in (path.parent, path):
             if is_link(item) or item.resolve() != item:
                 raise ValueError(
-                    "Linked settings destinations are not supported."
+                    "Settings files behind links are not supported."
                 )
 
     def load_sources(self, data):
@@ -1082,13 +1066,158 @@ class PermissionManager(tk.Tk):
                 [rule for rule, _ in self.blocked_needs(self.data)]
             )
         except ValueError as error:
-            messagebox.showerror("Cannot apply access", str(error))
+            messagebox.showerror("Cannot apply permissions", str(error))
             return
 
         self.confirm_save(updated)
 
+    def open_general_settings(self):
+        """Offer the settings that are not tied to a file or folder."""
+
+        if self.settings_path is None:
+            messagebox.showinfo("No settings", "Open a project first.")
+            return None
+
+        dialog = GeneralSettingsDialog(
+            self, self.data, self.active_label(), self.settings_path,
+            on_review=self.confirm_save,
+            on_help=lambda: self.open_help("General Claude settings")
+        )
+        claude_theme.style_widgets(dialog, self.palette)
+        return dialog
+
+    def open_help(self, title=None):
+        """Show help. It belongs to an open dialog, so both can be used."""
+
+        dialogs = [
+            window for window in self.winfo_children() if isinstance(
+                window,
+                (ReviewDialog, ManualEntryDialog, GeneralSettingsDialog)
+            )
+        ]
+        parent = dialogs[-1] if dialogs else self
+
+        for window in parent.winfo_children():
+            if isinstance(window, HelpWindow):
+                if title:
+                    window.view.show(title)
+
+                window.lift()
+                window.focus_set()
+                return window
+
+        window = HelpWindow(parent, title)
+        claude_theme.style_widgets(window, self.palette)
+        window.focus_set()
+        return window
+
+    def open_settings_location(self):
+        if self.settings_path is None:
+            messagebox.showinfo("No settings", "Open a project first.")
+            return
+
+        # The file and its folder are created only when saving.
+        path = self.settings_path
+
+        while not path.exists():
+            path = path.parent
+
+        try:
+            show_in_folder(path)
+        except OSError as error:
+            messagebox.showerror(
+                "Cannot open the folder", f"{error}\n\n{path}"
+            )
+            return
+
+        if path != self.settings_path:
+            self.status.set(
+                f"The settings file does not exist yet: {self.settings_path}"
+            )
+
+    def import_permissions(self):
+        """Review suggested permissions for a project from a JSON file."""
+
+        if self.global_mode:
+            self.open_project()
+
+        if self.global_mode or self.settings_path is None:
+            return
+
+        if self.active_label() == "Global":
+            messagebox.showerror(
+                "Cannot import here",
+                "Shared settings of your user folder apply to every project. "
+                "Choose the Personal scope first."
+            )
+            return
+
+        name = filedialog.askopenfilename(
+            title="Choose a project permissions file",
+            initialdir=self.project,
+            filetypes=(("JSON files", "*.json"), ("All files", "*.*"))
+        )
+
+        if not name:
+            return
+
+        try:
+            imported = read_import(Path(name))
+            check_locations(
+                imported.directories, self.project, Path.home()
+            )
+            updated, kept = merge_import(self.data, imported)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Cannot import this file", str(error))
+            return
+
+        self.confirm_save(
+            updated,
+            intro=self.describe_import(name, imported, kept),
+            reasons=imported.reasons
+        )
+
+    def describe_import(self, name, imported, kept):
+        source = f" for {imported.project}" if imported.project else ""
+        lines = [f"Suggestions{source} from {Path(name).name}"]
+
+        # The first folder or file in each rule shows if it fits the project.
+        start = re.compile(r"(?:Read|Edit)\(/([^/*?\[]+)(?:/|\)$)")
+        starts = {
+            match.group(1) for _, rule in imported.rules
+            if (match := start.match(rule))
+        }
+        missing = sorted(
+            start for start in starts if not (self.project / start).exists()
+        )
+
+        if missing:
+            shown = ", ".join(missing[:5]) + (
+                " and more" if len(missing) > 5 else ""
+            )
+            lines.append(
+                f"These are not in this project: {shown}. Check that you "
+                "opened the right folder."
+            )
+
+        if ("allow", "Edit(/**)") in imported.rules:
+            lines.append(
+                "It allows editing the whole project without asking."
+            )
+
+        if kept:
+            count = "1 rule" if len(kept) == 1 else f"{len(kept)} rules"
+            lines.append(
+                f"{count} left out, because your own rules are stricter."
+            )
+
+        return "\n".join(lines)
+
     def describe(self, label, rule):
         """Describe a rule from the settings file with this label."""
+
+        if is_setting(rule):
+            return describe_setting(rule)
 
         base = user_folder() if label == "Global" else self.project
         return describe_rule(rule, base, Path.home())
@@ -1104,9 +1233,10 @@ class PermissionManager(tk.Tk):
         label = self.active_label()
 
         notes = {
-            (conflict.action, conflict.rule): (
-                f"{conflict.by_action.title()} {conflict.by_rule} "
-                f"({conflict.by_label})"
+            (conflict.action, conflict.rule): rule_text(
+                conflict.by_action,
+                self.describe(conflict.by_label, conflict.by_rule),
+                conflict.by_label
             )
             for conflict in self.find_conflicts(self.data)[0]
             if conflict.label == label
@@ -1117,30 +1247,36 @@ class PermissionManager(tk.Tk):
                 action,
                 rule,
                 notes.get((action, rule), ""),
-                *self.describe(label, rule)
+                *self.describe(label, rule),
+                ACCESS[action]
             )
             for action in RULE_TYPES
             for rule in permissions.get(action, [])
         ]
 
-        if blocks_reads(self.data):
-            rows.append(RuleRow(
-                "setting", BLOCK_READS, "", *SETTING_DESCRIBED
-            ))
+        rows += [
+            RuleRow(
+                "setting", change.rule, "", *describe_setting(change.rule),
+                access_text(change.after)
+            )
+            for change in list_changes({}, self.data)
+            if is_setting(change.rule)
+        ]
 
         self.rules.set_rows(rows)
         self.unused_button.state(["!disabled" if notes else "disabled"])
 
         counts = [
-            f"{action.title()}: {len(permissions.get(action, []))}"
+            f"{ACCESS[action]}: {len(permissions.get(action, []))}"
             for action in RULE_TYPES
         ]
 
-        mode = permissions.get("defaultMode", "Inherited / default")
+        mode = general_settings(self.data).get("defaultMode")
 
         self.summary.set(
             f"{self.settings_path}\n"
-            f"Configured mode: {mode}       "
+            f"Permission mode: {access_text([f'mode:{mode}'] if mode else [])}"
+            "       "
             + "     |     ".join(counts)
             + self.blocked_summary()
         )
@@ -1181,10 +1317,15 @@ class PermissionManager(tk.Tk):
 
         # In the global file, /path would mean a path in the user folder.
         # That file is also the shared one if the project is the home folder.
-        if path in self.manual or self.active_label() == "Global":
+        added = path in self.manual
+
+        if self.active_label() == "Global" or (
+            added and not path.is_relative_to(self.project)
+        ):
             return absolute_location(path)
 
-        if is_link(path) or path.resolve(strict=True) != path:
+        # Added paths may not exist yet.
+        if is_link(path) or path.resolve(strict=not added) != path:
             raise ValueError(f"Linked paths are unsupported: {path}")
 
         relative = path.relative_to(self.project).as_posix()
@@ -1225,8 +1366,8 @@ class PermissionManager(tk.Tk):
         changes = []
 
         actions = (
-            ("Read", self.read_action.get()),
-            ("Edit", self.edit_action.get())
+            ("Read", CHOICES[self.read_action.get()]),
+            ("Edit", CHOICES[self.edit_action.get()])
         )
 
         for path in self.selected_paths():
@@ -1236,7 +1377,7 @@ class PermissionManager(tk.Tk):
             )
 
             if direct_only and not patterns and any(
-                action not in ("Unchanged", "Default")
+                action not in ("unchanged", "default")
                 for _, action in actions
             ):
                 raise ValueError(
@@ -1245,7 +1386,7 @@ class PermissionManager(tk.Tk):
                 )
 
             for tool, action in actions:
-                if action == "Unchanged":
+                if action == "unchanged":
                     continue
 
                 # Earlier versions wrote drives that could not be opened
@@ -1256,12 +1397,12 @@ class PermissionManager(tk.Tk):
                     changes.append(("default", bare_drive))
 
                 changes.extend(
-                    (action.lower(), f"{tool}({pattern})")
+                    (action, f"{tool}({pattern})")
                     for pattern in patterns
                 )
 
                 # Earlier versions wrote this rule for a single level.
-                if direct_only and action == "Default":
+                if direct_only and action == "default":
                     changes.append((
                         "default", f"{tool}({self.location_for(path)}/*)"
                     ))
@@ -1278,7 +1419,9 @@ class PermissionManager(tk.Tk):
         if not selected:
             self.selection_text.set("Nothing checked")
         elif len(selected) == 1:
-            self.selection_text.set(f"Applies to {selected[0]}")
+            self.selection_text.set(
+                f"Applies to {shorten(str(selected[0]), 60)}"
+            )
         else:
             self.selection_text.set(
                 f"Applies to {len(selected)} checked items"
@@ -1287,10 +1430,7 @@ class PermissionManager(tk.Tk):
         try:
             changes = self.proposed_changes()
 
-            text = "\n".join(
-                f"{action.upper():<9} {rule}"
-                for action, rule in changes
-            )
+            text = preview_text(changes)
 
             if not text:
                 text = "Check files or folders, then choose permissions."
@@ -1324,7 +1464,7 @@ class PermissionManager(tk.Tk):
             self.confirm_save(apply_changes(self.data, changes))
 
         except (ValueError, OSError) as error:
-            messagebox.showerror("Cannot apply rules", str(error))
+            messagebox.showerror("Cannot apply permissions", str(error))
 
     def remove_unused_rules(self):
         label = self.active_label()
@@ -1352,7 +1492,7 @@ class PermissionManager(tk.Tk):
             self.data, {(row.action, row.rule) for row in selected}
         ))
 
-    def confirm_save(self, updated):
+    def confirm_save(self, updated, intro="", reasons=None):
         if updated == self.data:
             messagebox.showinfo(
                 "No changes",
@@ -1378,7 +1518,9 @@ class PermissionManager(tk.Tk):
             recommend=self.recommend_access,
             describe=self.describe,
             on_keep=self.kept_rules.update,
-            on_save=self.save_reviewed
+            on_save=self.save_reviewed,
+            intro=intro,
+            reasons=reasons
         )
         claude_theme.style_widgets(self.review, self.palette)
 
@@ -1404,7 +1546,7 @@ class PermissionManager(tk.Tk):
         if path is None:
             messagebox.showerror(
                 "Save failed",
-                "No configuration destination selected."
+                "No settings file selected."
             )
             return False
 
@@ -1416,7 +1558,7 @@ class PermissionManager(tk.Tk):
 
             if current != self.original_bytes:
                 raise ValueError(
-                    "The configuration was modified externally.\n"
+                    "Another program changed the settings file.\n"
                     "Reload settings before saving."
                 )
 
@@ -1459,7 +1601,7 @@ class PermissionManager(tk.Tk):
 
             if saved != updated:
                 raise ValueError(
-                    "Saved configuration verification failed."
+                    "The saved settings could not be verified."
                 )
 
             self.reload_settings()

@@ -64,13 +64,19 @@ class SystemPermissionManager(PermissionManager):
             width=12
         )
 
+        ttk.Button(
+            toolbar,
+            text="Open settings folder",
+            command=self.open_settings_location
+        ).pack(side="right")
+
         # The location is packed last, so a long path is cut off instead of
         # pushing the scope out of the window.
         self.scope_box.pack(side="right", padx=8)
 
         ttk.Label(
             toolbar,
-            text="Configuration scope"
+            text="Settings scope"
         ).pack(side="right")
 
         ttk.Label(
@@ -132,7 +138,7 @@ class SystemPermissionManager(PermissionManager):
         self.config.set("Shared")
 
         self.location.set(
-            f"{COMPUTER}  •  Global user permissions"
+            f"{COMPUTER}  •  Global settings"
         )
 
         self.reset_tree()
@@ -172,7 +178,7 @@ class SystemPermissionManager(PermissionManager):
             requested_scope = "Personal"
 
         folder = filedialog.askdirectory(
-            title="Select Claude Code project root"
+            title="Choose the project folder"
         )
 
         if not folder:
@@ -244,7 +250,7 @@ class SystemPermissionManager(PermissionManager):
                 )
 
         except (PermissionError, OSError) as error:
-            self.status.set(f"Cannot access directory: {error}")
+            self.status.set(f"Cannot open folder: {error}")
 
     def location_for(self, path):
         """Return an absolute rule path for global configuration."""
@@ -290,7 +296,7 @@ class SystemPermissionManager(PermissionManager):
             names = "\n".join(str(path) for path in drives)
 
             recursive = (
-                "All files and nested directories"
+                "Everything, including subfolders"
                 if self.recursive.get()
                 else "Files directly inside (no subfolders)"
             )
@@ -299,9 +305,9 @@ class SystemPermissionManager(PermissionManager):
                 "Confirm drive-wide permissions",
                 f"You checked the following drives:\n\n"
                 f"{names}\n\n"
-                f"Scope: {recursive}\n"
-                f"Read: {self.read_action.get()}\n"
-                f"Edit: {self.edit_action.get()}\n\n"
+                f"Applies to: {recursive}\n"
+                f"Read files: {self.read_action.get()}\n"
+                f"Edit files: {self.edit_action.get()}\n\n"
                 f"These rules can affect every Claude Code "
                 f"project using your account.\n\n"
                 f"Continue to review changes?",
@@ -320,9 +326,9 @@ class SystemPermissionManager(PermissionManager):
             return
 
         scope = (
-            "GLOBAL — All projects"
+            "Global settings: all projects"
             if self.global_mode
-            else f"PROJECT — {self.config.get()}"
+            else f"{self.config.get()} settings: this project"
         )
 
         self.summary.set(

@@ -14,7 +14,7 @@ class FolderRules(AppTestCase):
         (folder / "nested" / "b.txt").touch()
         self.folder = folder
 
-    def rules(self, app, action="Deny"):
+    def rules(self, app, action="Block"):
         self.check(app, self.folder)
         app.read_action.set(action)
         return app.proposed_changes()
@@ -72,7 +72,7 @@ class SensitiveFiles(AppTestCase):
     def test_preset_covers_common_secret_files(self):
         app = self.open_app()
         app.select_sensitive()
-        app.type_preset("Deny", "Unchanged")
+        app.type_preset("Block", "No change")
 
         rules = {rule for _, rule in app.proposed_type_changes()}
 
@@ -89,7 +89,7 @@ class SensitiveFiles(AppTestCase):
         self.check(app, folder)
         app.type_scope.set("Checked drives and folders")
         app.custom_extensions.set("png")
-        app.type_preset("Deny", "Unchanged")
+        app.type_preset("Block", "No change")
 
         self.assertEqual(
             app.proposed_type_changes(),
@@ -100,7 +100,7 @@ class SensitiveFiles(AppTestCase):
         app = self.open_app()
         app.select_sensitive()
         app.type_recursive.set(False)
-        app.type_preset("Deny", "Unchanged")
+        app.type_preset("Block", "No change")
 
         rules = {rule for _, rule in app.proposed_type_changes()}
 
@@ -145,7 +145,8 @@ class Conflicts(AppTestCase):
 
         notes = {row.rule: row.note for row in app.rules.visible_rows()}
         self.assertEqual(notes["Read(/**)"], "")
-        self.assertIn("Read(/**)", notes["Read(/a)"])
+        self.assertIn("Blocked: Read files", notes["Read(/a)"])
+        self.assertIn("(Personal)", notes["Read(/a)"])
 
     def test_unreadable_other_settings_are_reported(self):
         path = self.write_settings(self.home, {})

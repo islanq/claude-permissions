@@ -10,21 +10,25 @@ from pathlib import Path
 from tkinter import ttk
 
 from claude_rules import (
-    ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES, Described,
-    blocks_reads, describe_rule, diff_rules, keep_original, list_changes,
-    remove_rules
+    ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES, SETTINGS_GROUP,
+    describe_rule, diff_rules, is_setting, keep_original, list_changes,
+    project_only, remove_rules
+)
+from claude_settings import (
+    ACCESS, DEFAULT, DOCS, KEY, PROJECT_ONLY, access_text, explain_setting,
+    permission_name, setting_reach
 )
 from claude_theme import UI_FONT
 
 
-# A rule prepared for display. "path" uses the operating system's style.
-RuleRow = namedtuple("RuleRow", "action rule note tool group path")
+# A rule prepared for display. "path" uses the operating system's style, and
+# "access" says in words what the rule does.
+RuleRow = namedtuple("RuleRow", "action rule note tool group path access")
 
 EXAMPLE_PATHS = (
     "Y:\\ or Y:\\Photos" if os.name == "nt" else "/mnt/usb or /mnt/usb/photos"
 )
 
-DOCS = "https://code.claude.com/docs/en/"
 
 # Pages that support the access recommendation, as (title, address).
 ACCESS_DOCS = (
@@ -34,14 +38,24 @@ ACCESS_DOCS = (
     ("How Read and Edit rules work", DOCS + "permissions#read-and-edit"),
 )
 
-# How the setting that blocks reads appears next to rules.
-SETTING_DESCRIBED = Described("Read", OTHER, "Everything outside the project")
-
-RESULTS = {"deny": "Denied", "ask": "Asks first", "allow": "Allowed"}
-
-
 def count_of(number, noun):
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def doc_link(parent, title, url):
+    return ttk.Button(
+        parent, text=title, style="Link.TButton", cursor="hand2",
+        command=lambda: webbrowser.open(url)
+    )
+
+
+def rule_text(action, described, label):
+    """Name a rule on one line, such as "Blocked: Read files  C:\\"."""
+
+    return (
+        f"{ACCESS[action]}: {permission_name(described.tool)}  "
+        f"{shorten(described.path, 40)}  ({label})"
+    )
 
 
 def make_modal(window):
@@ -101,8 +115,8 @@ class FolderSummary(ttk.Frame):
         )
         title.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 6))
 
-        ttk.Label(self, text="Read").grid(row=2, column=0, sticky="nw")
-        ttk.Label(self, text="Edit").grid(
+        ttk.Label(self, text="Read files").grid(row=2, column=0, sticky="nw")
+        ttk.Label(self, text="Edit files").grid(
             row=3, column=0, sticky="nw", pady=4
         )
 
@@ -126,7 +140,7 @@ class FolderSummary(ttk.Frame):
                 label.configure(wraplength=event.width)
 
             for label in (self.read_label, self.edit_label):
-                label.configure(wraplength=event.width - 50)
+                label.configure(wraplength=event.width - 80)
 
         self.bind("<Configure>", wrap)
         self.clear()
@@ -158,14 +172,14 @@ class FolderSummary(ttk.Frame):
             (access.edit, self.edit_text, self.edit_label)
         ):
             if match is None:
-                text.set("No rule, so Claude's default applies")
+                text.set("Default: no rule, so the permission mode decides")
                 label.configure(style="Muted.TLabel")
                 continue
 
             described = describe_rule(match.rule, match.base, home)
             text.set(
-                f"{RESULTS[match.action]} by {described.tool} rule for "
-                f"{described.path} ({match.label} settings)"
+                f"{ACCESS[match.action]} by the rule for {described.path} "
+                f"({match.label} settings)"
             )
             label.configure(style=f"{match.action.title()}.TLabel")
 
@@ -174,7 +188,7 @@ class FolderSummary(ttk.Frame):
         if access.inside:
             actions = [match.action for match in access.inside]
             counts = ", ".join(
-                f"{actions.count(action)} {action}"
+                f"{actions.count(action)} {ACCESS[action].lower()}"
                 for action in RULE_TYPES if action in actions
             )
             verb = "applies" if len(actions) == 1 else "apply"
@@ -197,8 +211,8 @@ class RulesView(ttk.Frame):
 
     COLUMNS = {
         "path": ("Location", 330),
-        "action": ("Permission", 95),
-        "tool": ("Tool", 90),
+        "tool": ("Permission", 120),
+        "access": ("Access", 110),
         "rule": ("Rule as written", 300),
         "note": ("No effect because of", 280),
     }
@@ -281,7 +295,7 @@ class RulesView(ttk.Frame):
             self.tree.column(
                 self.column_id(name),
                 width=width,
-                stretch=name not in ("action", "tool")
+                stretch=name not in ("access", "tool")
             )
             self.tree.heading(
                 self.column_id(name),
@@ -356,7 +370,9 @@ class RulesView(ttk.Frame):
                 self.group_items.get(row.group, ""),
                 "end",
                 text=row.path,
-                values=(row.action.title(), row.tool, row.rule, row.note),
+                values=(
+                    permission_name(row.tool), row.access, row.rule, row.note
+                ),
                 tags=() if self.markers else (row.action,),
                 image=(self.markers or {}).get(row.action, "")
             )
@@ -383,13 +399,13 @@ class RulesView(ttk.Frame):
             if self.only and (row.action, row.rule) not in self.only[0]:
                 continue
 
-            text = " ".join(row).casefold()
+            text = " ".join((*row, permission_name(row.tool))).casefold()
 
             if all(term in text for term in terms):
                 rows.append(row)
 
         def key(row):
-            if self.sort_column == "action":
+            if self.sort_column == "access":
                 order = (*RULE_TYPES, "setting")
                 return order.index(row.action), row.path.casefold()
 
@@ -402,7 +418,7 @@ class RulesView(ttk.Frame):
 
     def add_groups(self, rows):
         # Drives come first, then rules that belong to no single drive.
-        last = (ALL_DRIVES, RELATIVE, OTHER)
+        last = (ALL_DRIVES, RELATIVE, OTHER, SETTINGS_GROUP)
         groups = [row.group for row in rows]
 
         for group in sorted(
@@ -473,39 +489,11 @@ class RulesView(ttk.Frame):
         return [self.row_items[item] for item in dict.fromkeys(items)]
 
 
-# What each list of rules means for Claude. () means that no list has it.
-STATES = {
-    "deny": "Blocked", "ask": "Asks first", "allow": "Allowed",
-    "setting": "Blocked"
-}
-
-
 # Row colors by the first list that has the rule after saving.
 RESULT_TAGS = {
     ("deny",): "deny", ("ask",): "ask", ("allow",): "allow",
-    ("setting",): "deny"
+    ("setting",): "deny", ("directory",): "allow"
 }
-
-
-# Tools in words that need no knowledge of Claude Code.
-PERMISSIONS = {
-    "Read": "Read files", "Edit": "Edit files", "Bash": "Run commands",
-    "PowerShell": "Run PowerShell", "WebFetch": "Open web pages",
-    "WebSearch": "Search the web"
-}
-
-# What applies where no rule decides. The key above the table explains these.
-DEFAULT = "Default"
-PROJECT_ONLY = "Project only"
-
-KEY = {
-    DEFAULT: "no rule here, so other rules or Claude's permission mode decide.",
-    PROJECT_ONLY: "file tools can read the project and files Claude needs."
-}
-
-
-def state_text(places, fallback=DEFAULT):
-    return ", ".join(STATES[place] for place in places) or fallback
 
 
 def in_home(path):
@@ -547,34 +535,26 @@ def reach(rule, path=""):
     return "This file or folder"
 
 
-def explain_change(change, tool, path, reads_blocked):
-    """Explain a Change in full sentences for people new to the rules."""
+def explain_change(change, tool, path, limited):
+    """Explain a Change in full sentences for people new to the rules.
+
+    limited tells whether a setting keeps this tool inside the project.
+    """
 
     rule, before, after = change
 
-    if rule == BLOCK_READS:
-        if not after:
-            return (
-                "Stops blocking reads outside the project. Other rules or "
-                "Claude's permission mode then decide."
-            )
-
-        return (
-            "Blocks Claude's file tools from reading anything outside the "
-            "project, on every drive. This does not apply to files Claude "
-            "Code needs, such as your skills, and does not fully cover shell "
-            "commands."
-        )
+    if is_setting(rule):
+        return explain_setting(change)
 
     is_file_rule = tool in ("Read", "Edit")
     target = f"{'reading' if tool == 'Read' else 'editing'} {path}" if (
         is_file_rule
-    ) else f"{tool} ({path})"
+    ) else f'"{permission_name(tool)}: {path}"'
 
     if before and after:
         text = (
-            f"Changes {target} from {state_text(before).lower()} to "
-            f"{state_text(after).lower()}."
+            f"Changes {target} from {access_text(before).lower()} to "
+            f"{access_text(after).lower()}."
         )
     elif after:
         verb = {
@@ -605,9 +585,10 @@ def explain_change(change, tool, path, reads_blocked):
         }[reach(rule, path)]
 
     if not after:
-        if tool == "Read" and reads_blocked:
+        if limited:
             return text + (
-                " Claude still cannot read there outside the project, because "
+                f" Claude still cannot {tool.lower()} there outside the "
+                "project, because "
                 "a setting blocks that. Files Claude Code needs are the "
                 "exception."
             )
@@ -652,9 +633,12 @@ class ChangesTable(ttk.Frame):
         self.items = {}
         self.skipped = frozenset()
 
-        # Whether the setting blocks reads outside the project.
-        self.reads_blocked_before = False
-        self.reads_blocked = False
+        # Why a change is suggested, as {rule: text}.
+        self.reasons = {}
+
+        # The tools that a setting keeps inside the project.
+        self.limited_before = frozenset()
+        self.limited = frozenset()
 
         self.sort_column = None
         self.descending = False
@@ -698,7 +682,7 @@ class ChangesTable(ttk.Frame):
         self.tree.bind("<space>", self.toggle_selected)
         self.tree.bind("<<TreeviewSelect>>", lambda event: self.explain())
 
-    def show(self, changes, skipped, reads_blocked_before, reads_blocked):
+    def show(self, changes, skipped, limited_before, limited):
         selected = {
             rule for rule, item in self.items.items()
             if item in self.tree.selection()
@@ -707,8 +691,8 @@ class ChangesTable(ttk.Frame):
 
         self.rows = list(changes)
         self.skipped = frozenset(skipped)
-        self.reads_blocked_before = reads_blocked_before
-        self.reads_blocked = reads_blocked
+        self.limited_before = limited_before
+        self.limited = limited
 
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
@@ -757,22 +741,22 @@ class ChangesTable(ttk.Frame):
         described = self.describe(change.rule)
         return (
             shorten(described.path, 38),
-            "Except files Claude needs" if change.rule == BLOCK_READS
+            setting_reach(change.rule) if is_setting(change.rule)
             else reach(change.rule, described.path),
-            PERMISSIONS.get(described.tool, described.tool),
-            self.state(change, change.before, self.reads_blocked_before),
-            self.state(change, change.after, self.reads_blocked),
+            permission_name(described.tool),
+            self.state(change, change.before, self.limited_before),
+            self.state(change, change.after, self.limited),
             "☐ No" if change.rule in self.skipped else "☑ Yes",
         )
 
-    def state(self, change, places, reads_blocked):
+    def state(self, change, places, limited):
         """Name a permission, including what applies without a rule."""
 
-        limited = (
-            reads_blocked and change.rule != BLOCK_READS
-            and self.describe(change.rule).tool == "Read"
+        outside = (
+            not is_setting(change.rule)
+            and self.describe(change.rule).tool in limited
         )
-        return state_text(places, PROJECT_ONLY if limited else DEFAULT)
+        return access_text(places, PROJECT_ONLY if outside else DEFAULT)
 
     def item_for(self, rule):
         return self.items[rule]
@@ -781,8 +765,8 @@ class ChangesTable(ttk.Frame):
         self.descending = column == self.sort_column and not self.descending
         self.sort_column = column
         self.show(
-            self.rows, self.skipped, self.reads_blocked_before,
-            self.reads_blocked
+            self.rows, self.skipped, self.limited_before,
+            self.limited
         )
 
     def selected_changes(self):
@@ -804,13 +788,20 @@ class ChangesTable(ttk.Frame):
         change = selected[0]
         described = self.describe(change.rule)
         text = explain_change(
-            change, described.tool, described.path, self.reads_blocked
+            change, described.tool, described.path,
+            described.tool in self.limited
         )
 
         if change.rule in self.skipped:
             text = f"Not applied, so nothing changes. If applied: {text}"
 
-        self.explanation.set(f"{text}\nRule as written: {change.rule}")
+        if change.rule in self.reasons:
+            text += f"\nWhy it is suggested: {self.reasons[change.rule]}"
+
+        if not is_setting(change.rule):
+            text += f"\nRule as written: {change.rule}"
+
+        self.explanation.set(text)
 
     def click(self, event):
         item = self.tree.identify_row(event.y)
@@ -844,7 +835,8 @@ class ReviewDialog(tk.Toplevel):
 
     def __init__(
         self, parent, before, updated, path, label,
-        find_conflicts, find_blocked, recommend, describe, on_keep, on_save
+        find_conflicts, find_blocked, recommend, describe, on_keep, on_save,
+        intro="", reasons=None
     ):
         super().__init__(parent)
 
@@ -876,6 +868,7 @@ class ReviewDialog(tk.Toplevel):
         self.access_title = tk.StringVar()
         self.access_text = tk.StringVar()
         self.count = tk.StringVar()
+        self.intro = tk.StringVar(value=intro)
 
         self.title("Review permission changes")
         self.geometry("920x720")
@@ -888,6 +881,7 @@ class ReviewDialog(tk.Toplevel):
         self.create_conflict_panel()
 
         self.changes = ChangesTable(self, self.describe_change, self.skip)
+        self.changes.reasons = reasons or {}
         self.changes.pack(fill="both", expand=True, padx=15, pady=5)
 
         self.bind("<Escape>", lambda event: self.destroy())
@@ -912,6 +906,11 @@ class ReviewDialog(tk.Toplevel):
             self.header, text=f"{action} {path}", style="Accent.TLabel",
             wraplength=870
         ).pack(anchor="w", pady=(6, 0))
+
+        if self.intro.get():
+            ttk.Label(
+                self.header, textvariable=self.intro, wraplength=870
+            ).pack(anchor="w", pady=(6, 0))
 
     def create_controls(self):
         bar = ttk.Frame(self, padding=15)
@@ -974,11 +973,7 @@ class ReviewDialog(tk.Toplevel):
         ).pack(side="left")
 
         self.doc_links = [
-            ttk.Button(
-                links, text=title, style="Link.TButton", cursor="hand2",
-                command=lambda url=url: webbrowser.open(url)
-            )
-            for title, url in ACCESS_DOCS
+            doc_link(links, title, url) for title, url in ACCESS_DOCS
         ]
 
         for link in self.doc_links:
@@ -1041,9 +1036,6 @@ class ReviewDialog(tk.Toplevel):
         )
 
     def describe_change(self, rule):
-        if rule == BLOCK_READS:
-            return SETTING_DESCRIBED
-
         return self.describe(self.label, rule)
 
     def skip(self, rules):
@@ -1067,11 +1059,7 @@ class ReviewDialog(tk.Toplevel):
         self.refresh()
 
     def text_for(self, label, action, rule):
-        described = self.describe(label, rule)
-        return (
-            f"{action.title()} {described.tool}  {shorten(described.path)}"
-            f"  ({label})"
-        )
+        return rule_text(action, self.describe(label, rule), label)
 
     def refresh(self):
         rows = list_changes(self.before, self.pending)
@@ -1082,8 +1070,8 @@ class ReviewDialog(tk.Toplevel):
         changes = diff_rules(self.before, result)
 
         self.changes.show(
-            rows, self.skipped, blocks_reads(self.before),
-            blocks_reads(result)
+            rows, self.skipped, project_only(self.before),
+            project_only(result)
         )
 
         self.conflict_list.delete(*self.conflict_list.get_children())
@@ -1146,18 +1134,20 @@ class ReviewDialog(tk.Toplevel):
                 f"{', '.join(needs)}"
                 for rule, needs in self.blocked
             ) + (
-                "\nAn allow rule cannot make an exception. The recommended "
+                "\nA rule that allows them cannot make an exception. The "
+                "recommended "
                 "access replaces these rules: Claude's file tools can read "
                 "only the project and the files Claude Code needs. Your "
-                "login, account details and SSH keys stay denied."
+                "login, account details and SSH keys stay blocked."
             ))
             self.access_buttons.pack(anchor="w", pady=(8, 0))
         elif ("+", "setting", BLOCK_READS) in changes:
-            self.access_title.set("Recommended Claude access")
+            self.access_title.set("Reading stays inside the project")
             self.access_text.set(
                 "Claude's file tools can read only the project and the files "
                 "Claude Code needs, on every drive. To open another folder, "
-                "list it under additionalDirectories; allow rules cannot. "
+                "add it under Settings > General Claude settings; a rule that "
+                "allows it is not enough. "
                 "Shell commands are not fully covered. Needs Claude Code "
                 "2.1.257 or later."
             )
@@ -1245,8 +1235,8 @@ class ReviewDialog(tk.Toplevel):
         )
 
         text = (
-            "Deny beats ask, and ask beats allow, across global, shared and "
-            "personal settings. Corrections apply to the selected rows, or "
+            "Blocked wins over Asks first, and Asks first over Allowed, across "
+            "global, shared and personal settings. Corrections apply to the selected rows, or "
             "to all of them."
         )
 
@@ -1259,7 +1249,7 @@ class ReviewDialog(tk.Toplevel):
         if others:
             text += (
                 f" To change a rule in {' or '.join(others)} settings, "
-                "switch the configuration scope."
+                "switch the settings scope."
             )
 
         self.explanation.set(text)
