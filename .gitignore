@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Help videos: the finished clips are attached to a release
+videos/*.mp4
+videos/out/

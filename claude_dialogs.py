@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 import claude_theme
 
 from claude_diagrams import DIAGRAMS
-from claude_help import SOURCES, TOPICS, parse_line
+from claude_help import SOURCES, TOPICS, VIDEOS, parse_line
 from claude_patterns import PatternError, read_path
 from claude_recipes import RECIPES, project_rules
 from claude_rules import (
@@ -45,7 +45,8 @@ class HelpView(ttk.Frame):
         ttk.Label(
             self, style="Muted.TLabel", wraplength=580, text="Links open the "
             "official Claude Code docs behind a statement. Text without one "
-            "is about this app, or our advice."
+            "is about this app, or our advice. Videos open in your browser, "
+            "which may download them first."
         ).pack(side="bottom", anchor="w", pady=(8, 0))
 
         self.palette = claude_theme.LIGHT
@@ -94,6 +95,12 @@ class HelpView(ttk.Frame):
                     self.text, self.palette, DIAGRAM_WIDTH
                 ))
                 self.text.tag_add("diagram", "end-1c linestart", "end-1c")
+            elif line.video:
+                video = VIDEOS[line.video]
+                self.embed(doc_link(
+                    self.text, f"\u25b6 Watch: {video.title} "
+                    f"({video.length})", video.url, style="Page.Link.TButton"
+                ))
             else:
                 self.text.insert(
                     "end", line.text, ("heading",) if line.heading else ()

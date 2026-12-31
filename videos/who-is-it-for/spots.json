@@ -1,0 +1,106 @@
+{
+ "scope": [
+  990,
+  122,
+  107,
+  23
+ ],
+ "2-menu": [
+  990,
+  145,
+  107,
+  58,
+  3
+ ],
+ "private": [
+  32,
+  329,
+  515,
+  25
+ ],
+ "read": [
+  587,
+  434,
+  305,
+  23
+ ],
+ "5-choices": [
+  587,
+  457,
+  305,
+  94,
+  5
+ ],
+ "apply": [
+  587,
+  720,
+  623,
+  36
+ ],
+ "review Save changes": [
+  779,
+  669,
+  126,
+  36
+ ],
+ "review Cancel": [
+  684,
+  673,
+  87,
+  27
+ ],
+ "review Undo corrections": [
+  565,
+  673,
+  111,
+  27
+ ],
+ "review Show...": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review Blocking reads outside the project": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review What is in the .claude folder": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review How Read and Edit rules work": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review Use recommended access": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review Keep my rules": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review Remove rules with no effect": [
+  0,
+  0,
+  1,
+  1
+ ],
+ "review Remove overriding rules instead": [
+  0,
+  0,
+  1,
+  1
+ ]
+}

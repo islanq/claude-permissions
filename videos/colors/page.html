@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>What do the colors mean?</title>
+<link rel="stylesheet" href="../house.css"><script src="../house.js"></script>
+<svg viewBox="0 0 1280 661" id="stage"></svg>
+<script>
+const small = [90, 285, 480, 675, 870, 1065];
+$("stage").innerHTML = `
+${part("doors", floor() + small.map(x => door(x, 330, 125, 230) + `<text x="${x + 62}" y="300" style="font-size:54px;font-weight:700;fill:var(--quiet)">?</text>`).join(""))}
+${title("doors", "Which ones can Claude open?", 130)}
+${part("paint-inside", appShots(["1-files"]))}
+${part("red-inside", `<rect x="880" width="400" height="661" fill="var(--paper)"/><path d="M880 0V661" stroke="var(--ink)" stroke-width="4"/>`)}
+${part("red-inside", sign("red", 1080, 150, 1.05) + `<text class="label" x="1080" y="238">Blocked</text>`, "drop")}
+${part("yellow-inside", sign("yellow", 1080, 300, 1.05) + `<text class="label" x="1080" y="388">Asks first</text>`, "drop")}
+${part("green-inside", sign("green", 1080, 450, 1.05) + `<text class="label" x="1080" y="538">Allowed</text>`, "drop")}
+${finale("Look at the colors, then click", "The words beside each name tell you the rest.")}`;
+play(["doors", "paint", "red", "yellow", "green", "none", "words", "inside", "end"], {
+  paint: () => { picture("1-files"); camera(1.024); },
+  red: () => camera(1.62, 20, 235),
+});
+go("doors");
+</script>
