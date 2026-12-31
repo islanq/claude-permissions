@@ -129,7 +129,8 @@ class TreeStatus(AppTestCase):
     def test_a_long_path_leaves_room_for_the_rule_preview(self):
         deep = self.project / ("a" * 40) / ("b" * 40)
         deep.mkdir(parents=True)
-        app = self.open_with(allow=["Read(/**)", "Edit(/**)"])
+        place = deep.relative_to(self.project).as_posix()
+        app = self.open_with(allow=[f"Read(/{place}/**)"])
         app.add_manual_path(str(deep), True)
         app.update()
         text = app.folder_summary.read_text.get()
