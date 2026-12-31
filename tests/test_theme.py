@@ -172,19 +172,22 @@ class SmallestWindow(AppTestCase):
 
     def test_resizing_makes_room_for_the_buttons_on_the_left(self):
         app = self.open_app()
+
+        # Both sizes must fit on a small screen, or nothing is resized.
+        app.minsize(800, 500)
         app.deiconify()
 
         for tab, controls in (
             (app.editor, app.tree_controls), (app.type_tab, app.type_controls)
         ):
             app.tabs.select(tab)
-            app.geometry("{}x{}".format(*app.minsize()))
+            app.geometry("900x600")
             app.update()
 
             split = controls.master.master
             split.sashpos(0, 120)
             app.update()
-            app.geometry(f"{app.winfo_width() + 20}x{app.winfo_height()}")
+            app.geometry("920x600")
             app.update()
 
             self.assertGreaterEqual(
