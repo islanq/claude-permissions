@@ -47,6 +47,10 @@ Match = namedtuple("Match", "label action rule base")
 # lists every rule that affects the path.
 Access = namedtuple("Access", "read edit inside related")
 
+# How one rule or setting changes. "before" and "after" name the lists that
+# contain it, such as ("deny",), and are empty when nothing does.
+Change = namedtuple("Change", "rule before after")
+
 # Groups for rules that do not belong to one drive.
 ALL_DRIVES = "All drives"
 RELATIVE = "Current folder"
@@ -133,6 +137,63 @@ def diff_rules(before, after):
         changes.append(("+" if new else "-", "setting", BLOCK_READS))
 
     return changes
+
+
+def list_changes(before, after):
+    """List each changed rule once, as a Change."""
+
+    def places(data, rule):
+        if rule == BLOCK_READS:
+            return ("setting",) if blocks_reads(data) else ()
+
+        permissions = data.get("permissions", {})
+        return tuple(
+            key for key in RULE_TYPES if rule in permissions.get(key, [])
+        )
+
+    return [
+        Change(rule, places(before, rule), places(after, rule))
+        for rule in dict.fromkeys(
+            rule for _, _, rule in diff_rules(before, after)
+        )
+    ]
+
+
+def keep_original(before, after, rules):
+    """Return a copy of after in which some rules stay as in before."""
+
+    updated = copy.deepcopy(after)
+
+    if not rules:
+        return updated
+
+    old = before.get("permissions", {})
+    new = updated.setdefault("permissions", {})
+
+    for key in RULE_TYPES:
+        if key not in old and key not in new:
+            continue
+
+        originals, wanted = old.get(key, []), new.get(key, [])
+
+        # The order matters for rules that start with "!".
+        new[key] = [
+            rule for rule in originals if rule in rules or rule in wanted
+        ] + [
+            rule for rule in wanted
+            if rule not in rules and rule not in originals
+        ]
+
+        if not new[key] and key not in old:
+            del new[key]
+
+    if BLOCK_READS in rules:
+        new.pop(BLOCK_READS, None)
+
+        if BLOCK_READS in old:
+            new[BLOCK_READS] = old[BLOCK_READS]
+
+    return updated
 
 
 def blocks_reads(data):

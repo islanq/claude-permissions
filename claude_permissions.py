@@ -13,7 +13,6 @@ import claude_theme
 
 from claude_rules import (
     BLOCK_READS,
-    OTHER,
     RULE_TYPES,
     Source,
     absolute_location,
@@ -37,6 +36,7 @@ from claude_views import (
     ReviewDialog,
     RuleRow,
     RulesView,
+    SETTING_DESCRIBED,
 )
 
 
@@ -1125,8 +1125,7 @@ class PermissionManager(tk.Tk):
 
         if blocks_reads(self.data):
             rows.append(RuleRow(
-                "setting", BLOCK_READS, "", "Read", OTHER,
-                "Blocked outside the project"
+                "setting", BLOCK_READS, "", *SETTING_DESCRIBED
             ))
 
         self.rules.set_rows(rows)

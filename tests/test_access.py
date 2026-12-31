@@ -249,7 +249,8 @@ class AccessWarning(AppTestCase):
                 widget.winfo_height(), widget.winfo_reqheight()
             )
 
-        self.assertGreater(dialog.changes.winfo_height(), 30)
+        # The heading and at least two changes.
+        self.assertGreater(dialog.changes.tree.winfo_height(), 75)
 
 
 class RecommendedMenu(AppTestCase):

@@ -71,9 +71,8 @@ TAG_COLORS = {
     "deny": "deny",
     "ask": "ask",
     "allow": "allow",
-    "removed": "deny",
     "warning": "ask",
-    "added": "allow",
+    "skipped": "muted",
     "drive": "accent",
     "group": "accent",
 }
