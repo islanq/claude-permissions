@@ -6,6 +6,7 @@ import tkinter as tk
 import webbrowser
 
 from collections import namedtuple
+from pathlib import Path
 from tkinter import ttk
 
 from claude_rules import (
@@ -486,11 +487,33 @@ RESULT_TAGS = {
 }
 
 
-def state_text(places):
-    return ", ".join(STATES[place] for place in places) or "No rule"
+# Tools in words that need no knowledge of Claude Code.
+PERMISSIONS = {
+    "Read": "Read files", "Edit": "Edit files", "Bash": "Run commands",
+    "PowerShell": "Run PowerShell", "WebFetch": "Open web pages",
+    "WebSearch": "Search the web"
+}
+
+# What applies where no rule decides. The key above the table explains these.
+DEFAULT = "Default"
+PROJECT_ONLY = "Project only"
+
+KEY = {
+    DEFAULT: "no rule here, so other rules or Claude's permission mode decide.",
+    PROJECT_ONLY: "file tools can read the project and files Claude needs."
+}
 
 
-def reach(rule):
+def state_text(places, fallback=DEFAULT):
+    return ", ".join(STATES[place] for place in places) or fallback
+
+
+def in_home(path):
+    home = os.path.normcase(Path.home())
+    return os.path.normcase(path).startswith(os.path.join(home, ""))
+
+
+def reach(rule, path=""):
     """Say in a few words what a rule covers."""
 
     match = re.fullmatch(r"(Read|Edit)(?:\((.+)\))?", rule, re.DOTALL)
@@ -509,9 +532,19 @@ def reach(rule):
     if any(char in folder for char in "*?["):
         return "Matching files"
 
-    return "This file or folder" if folder == pattern else (
-        "All subfolders and files"
-    )
+    if folder != pattern:
+        return "All subfolders and files"
+
+    # Look only in the home folder: a disconnected drive can take long to
+    # answer.
+    if in_home(path):
+        if os.path.isfile(path):
+            return "Only this file"
+
+        if os.path.isdir(path):
+            return "All subfolders and files"
+
+    return "This file or folder"
 
 
 def explain_change(change, tool, path, reads_blocked):
@@ -564,11 +597,12 @@ def explain_change(change, tool, path, reads_blocked):
                 "added later."
             ),
             "Matching files": " Applies to every file that matches.",
+            "Only this file": " Applies only to this file.",
             "This file or folder": (
                 " Applies to this file, or to everything inside if it is a "
                 "folder."
             ),
-        }[reach(rule)]
+        }[reach(rule, path)]
 
     if not after:
         if tool == "Read" and reads_blocked:
@@ -599,12 +633,12 @@ class ChangesTable(ttk.Frame):
     """A sortable list of changes that can each be applied or skipped."""
 
     COLUMNS = {
-        "path": ("Location", 285),
-        "tool": ("Action", 60),
-        "before": ("Now", 85),
-        "after": ("After saving", 100),
-        "reach": ("Applies to", 165),
-        "apply": ("Apply change", 105),
+        "path": ("Location", 260),
+        "reach": ("Applies to", 175),
+        "tool": ("Permission", 105),
+        "before": ("Now", 90),
+        "after": ("After saving", 105),
+        "apply": ("Apply?", 70),
     }
 
     def __init__(self, parent, describe, on_toggle):
@@ -617,18 +651,30 @@ class ChangesTable(ttk.Frame):
         self.rows = []
         self.items = {}
         self.skipped = frozenset()
+
+        # Whether the setting blocks reads outside the project.
+        self.reads_blocked_before = False
         self.reads_blocked = False
+
         self.sort_column = None
         self.descending = False
         self.explanation = tk.StringVar()
+        self.key = tk.StringVar()
+
+        key = ttk.Label(
+            self, textvariable=self.key, style="Muted.TLabel", wraplength=870
+        )
+        key.pack(side="top", fill="x", pady=(0, 6))
 
         details = ttk.Label(
             self, textvariable=self.explanation, wraplength=870
         )
         details.pack(side="bottom", fill="x", pady=(8, 0))
-        details.bind("<Configure>", lambda event: details.configure(
-            wraplength=event.width
-        ))
+
+        for label in (key, details):
+            label.bind("<Configure>", lambda event: event.widget.configure(
+                wraplength=event.width
+            ))
 
         scroll = ttk.Scrollbar(self)
         self.tree = ttk.Treeview(
@@ -652,7 +698,7 @@ class ChangesTable(ttk.Frame):
         self.tree.bind("<space>", self.toggle_selected)
         self.tree.bind("<<TreeviewSelect>>", lambda event: self.explain())
 
-    def show(self, changes, skipped, reads_blocked):
+    def show(self, changes, skipped, reads_blocked_before, reads_blocked):
         selected = {
             rule for rule, item in self.items.items()
             if item in self.tree.selection()
@@ -661,12 +707,18 @@ class ChangesTable(ttk.Frame):
 
         self.rows = list(changes)
         self.skipped = frozenset(skipped)
+        self.reads_blocked_before = reads_blocked_before
         self.reads_blocked = reads_blocked
 
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
 
         rows = [(change, self.cells(change)) for change in self.rows]
+        used = {cell for _, cells in rows for cell in cells}
+        self.key.set("\n".join(
+            f"{word}: {meaning}" for word, meaning in KEY.items()
+            if word in used
+        ))
 
         if self.sort_column:
             column = tuple(self.COLUMNS).index(self.sort_column)
@@ -704,14 +756,23 @@ class ChangesTable(ttk.Frame):
     def cells(self, change):
         described = self.describe(change.rule)
         return (
-            shorten(described.path, 42),
-            described.tool,
-            state_text(change.before),
-            state_text(change.after),
-            "Outside the project" if change.rule == BLOCK_READS
-            else reach(change.rule),
-            "☐ Skip" if change.rule in self.skipped else "☑ Apply",
+            shorten(described.path, 38),
+            "Except files Claude needs" if change.rule == BLOCK_READS
+            else reach(change.rule, described.path),
+            PERMISSIONS.get(described.tool, described.tool),
+            self.state(change, change.before, self.reads_blocked_before),
+            self.state(change, change.after, self.reads_blocked),
+            "☐ No" if change.rule in self.skipped else "☑ Yes",
         )
+
+    def state(self, change, places, reads_blocked):
+        """Name a permission, including what applies without a rule."""
+
+        limited = (
+            reads_blocked and change.rule != BLOCK_READS
+            and self.describe(change.rule).tool == "Read"
+        )
+        return state_text(places, PROJECT_ONLY if limited else DEFAULT)
 
     def item_for(self, rule):
         return self.items[rule]
@@ -719,7 +780,10 @@ class ChangesTable(ttk.Frame):
     def sort_by(self, column):
         self.descending = column == self.sort_column and not self.descending
         self.sort_column = column
-        self.show(self.rows, self.skipped, self.reads_blocked)
+        self.show(
+            self.rows, self.skipped, self.reads_blocked_before,
+            self.reads_blocked
+        )
 
     def selected_changes(self):
         selection = self.tree.selection()
@@ -744,7 +808,7 @@ class ChangesTable(ttk.Frame):
         )
 
         if change.rule in self.skipped:
-            text = f"Skipped, so nothing changes. If applied: {text}"
+            text = f"Not applied, so nothing changes. If applied: {text}"
 
         self.explanation.set(f"{text}\nRule as written: {change.rule}")
 
@@ -1017,7 +1081,10 @@ class ReviewDialog(tk.Toplevel):
         self.conflicts, problems = self.find_conflicts(result)
         changes = diff_rules(self.before, result)
 
-        self.changes.show(rows, self.skipped, blocks_reads(result))
+        self.changes.show(
+            rows, self.skipped, blocks_reads(self.before),
+            blocks_reads(result)
+        )
 
         self.conflict_list.delete(*self.conflict_list.get_children())
 
