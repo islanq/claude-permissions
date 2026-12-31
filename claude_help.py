@@ -38,6 +38,8 @@ SOURCES = {
          "permissions#bash-rule-limits"),
         ("auto-rules", "Auto mode rules", "settings-reference#automode"),
         ("paths", "Read and Edit rules", "permissions#read-and-edit"),
+        ("links", "Symlinks and junctions", "permissions#symlinks"),
+        ("protected", "Protected paths", "permission-modes#protected-paths"),
         ("hooks", "Rules, hooks and mods",
          "permissions#precedence-among-rules-hooks-and-mods"),
         ("directories", "Working directories",
@@ -231,6 +233,35 @@ Blocking "Edit files" does not block reading.
 
 # Help with conflicts
 When you save, the app lists rules that would have no effect, and what overrides them. It checks global, shared and personal settings, but not rules set by an organization or for one session.
+"""),
+
+    Topic("Links and junctions", """
+A link or junction shows a folder or file in a second place. Claude Code checks both the path it was asked for and the real place. [[links]]
+
+# What happens
+A link into a blocked folder stays blocked, even from a folder that is allowed. [[links]]
+A rule that allows something has to cover the link and the real place. Otherwise it does not count there. [[links]]
+A link that leads out of a blocked folder is the gap. Through the link it is blocked, but the real folder is not, unless a rule blocks it too.
+On Windows, block the real folder and not a link to it. On macOS and Linux, Claude Code applies a block on a linked folder to the real one too. [[links]]
+
+# What the app does
+Before saving, it looks for links in the folders you block or allow. If something stays open, it shows you once and offers to cover the real place too. Permissions > Check links and junctions... checks all your saved rules.
+It reads names only, for a few seconds. In very large folders it may not see everything, and says so.
+For a single blocked file, it also says if the file has a second name elsewhere (a hard link).
+
+# What rules cannot stop
+A program that Claude runs opens files by itself. Rules for reading and editing do not cover that. Use the sandbox if you need it. [[sandbox-rules]]
+"""),
+
+    Topic("Common patterns", """
+Permissions > Common patterns... has ready-made rules for common wishes. You see every rule before it is saved. They go into the settings you have open: choose This PC first for all projects.
+
+# Let agents ask you for access
+Lets Claude open the window of the project-permissions skill, and read the permission settings of your projects. Claude cannot answer in that window for you.
+You may have seen advice to allow editing **/settings.local.json for this. That has no effect: Claude Code protects .claude folders, and checks that before your rules. [[protected]] The skill does not need it, because its own script saves what you allowed.
+
+# Work freely in the project folder
+Lets Claude read and change everything in the project it works in. It is also a checkbox in Settings > General Claude settings. Blocks still win, and Claude Code still asks for its own settings and for git's files. [[protected]]
 """),
 
     Topic("How rules are written", """

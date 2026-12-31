@@ -37,6 +37,8 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 - **File types** covers groups such as photos, documents or files with passwords.
 - With a project open, your user folder and drives are listed below its files, so you can set permissions inside and outside the project together.
 - **Choose files...** and **Add path...** set permissions for single files, several files and folders at once, or a drive that is not connected.
+- **Permissions > Common patterns...** has ready-made rules, for example to let agents ask you for access, or to let Claude work freely in each project folder.
+- Before saving, the app looks for links and junctions that lead around your rules, and offers to cover the real place too. **Permissions > Check links and junctions...** does this for all saved rules.
 - Typed paths can use `*` and `**`. **Add path...** says in plain words what such a path covers, offers a correction you can click, and shows real examples.
 - **Permissions > Ask before private Windows records...** makes Claude ask before it runs commands that show event logs, crash dumps or reliability history. On Windows, the app points it out while this is missing.
 - **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
@@ -137,6 +139,8 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_menus.py` | The menu bar |
 | `claude_help.py`, `claude_diagrams.py` | Help texts with their sources, and the diagrams in them |
 | `claude_import.py`, `claude_export.py` | Reading suggestions, and writing permission summaries |
+| `claude_links.py` | Finding links and junctions that lead around rules |
+| `claude_recipes.py` | Ready-made rules for common wishes |
 | `claude_running.py` | Finding running Claude programs, and restarting the Claude app |
 | `claude_picker.py` | The window to browse for several files and folders |
 | `skills/project-permissions/` | The skill, its scripts and its advice per type of project |

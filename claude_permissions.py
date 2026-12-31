@@ -16,16 +16,19 @@ from tkinter import ttk, filedialog, messagebox
 import claude_theme
 
 from claude_dialogs import (
-    GeneralSettingsDialog, HelpView, HelpWindow, RestartDialog, short_time
+    GeneralSettingsDialog, HelpView, HelpWindow, LinksDialog, RecipesDialog,
+    RestartDialog, short_time
 )
 from claude_export import (
     build_summary, previous_state, read_summary, snapshot
 )
 from claude_help import DOCS_MENU, TOPICS
 from claude_import import check_locations, merge_import, read_import
+from claude_links import LinkCheck, real_place
 from claude_menus import MenuBar
 from claude_picker import PathPicker
 from claude_patterns import has_wildcard, read_path
+from claude_recipes import BROKER
 from claude_rules import (
     BLOCK_READS,
     DIRECTORIES,
@@ -348,7 +351,15 @@ class PermissionManager(tk.Tk):
             label="View settings JSON",
             command=self.view_json
         )
+        permissions.add_command(
+            label="Check links and junctions...",
+            command=self.check_links
+        )
         permissions.add_separator()
+        permissions.add_command(
+            label="Common patterns...",
+            command=self.open_recipes
+        )
         permissions.add_command(
             label="Apply recommended Claude access...",
             command=self.apply_recommended_access
@@ -1141,6 +1152,16 @@ class PermissionManager(tk.Tk):
             self.is_folder(path)
         )
 
+        # Drives and added paths may be disconnected, so leave those alone.
+        real = None if path in self.manual or path == Path(path.anchor) \
+            else real_place(path)
+
+        if real:
+            problems.append(
+                f"This leads to {real}. Claude checks both places: blocked if "
+                "either is blocked, allowed only if both are."
+            )
+
         outside = self.global_mode or not path.is_relative_to(self.project)
 
         if outside and any(
@@ -1445,6 +1466,96 @@ class PermissionManager(tk.Tk):
         claude_theme.style_widgets(dialog, self.palette)
         return dialog
 
+    def open_recipes(self):
+        """Offer rules for common wishes."""
+
+        if self.settings_path is None:
+            messagebox.showinfo("No settings", "Open a project first.")
+            return
+
+        broker = user_folder() / BROKER
+        dialog = RecipesDialog(
+            self, self.active_label(), self.settings_path, Path.home(),
+            None if self.global_mode else self.project,
+            broker if broker.is_file() else None,
+            on_review=self.review_recipe
+        )
+        claude_theme.style_widgets(dialog, self.palette)
+
+    def review_recipe(self, changes, recipe):
+        self.confirm_save(
+            apply_changes(self.data, changes),
+            intro=" ".join((recipe.text, recipe.care)).strip()
+        )
+
+    # Links and junctions
+
+    def start_link_check(self, data, only=None):
+        return LinkCheck(
+            self.load_sources(data)[0], Path.home(),
+            None if self.global_mode else self.project, only
+        )
+
+    def check_new_links(self, updated):
+        """Check the rules that a change adds."""
+
+        label = self.active_label()
+        added = {
+            (label, action, rule)
+            for sign, action, rule in diff_rules(self.data, updated)
+            if sign == "+" and action in RULE_TYPES
+        }
+        return self.start_link_check(updated, added) if added else None
+
+    def check_links(self):
+        """Look for links around all rules that apply here."""
+
+        if self.settings_path is None:
+            messagebox.showinfo("No settings", "Open a project first.")
+            return
+
+        self.status.set("Checking links and junctions...")
+        self.link_check = check = self.start_link_check(self.data)
+        check.start()
+
+        def wait():
+            if check is not self.link_check:
+                return
+            if check.is_alive():
+                self.after(50, wait)
+            else:
+                self.show_links()
+
+        self.after(50, wait)
+
+    def show_links(self):
+        check, self.link_check = self.link_check, None
+
+        if check is None:
+            return
+
+        self.status.set(f"Settings file: {self.settings_path}")
+
+        if check.findings:
+            self.list_links(self, check, lambda fixes: self.confirm_save(
+                apply_changes(self.data, fixes)
+            ))
+            return
+
+        messagebox.showinfo(
+            "No links lead around your rules",
+            "No link or junction leads out of a place that your rules cover."
+            + ("" if check.complete else "\n\nThere was not enough time to "
+               "look everywhere, so there may still be some.")
+        )
+
+    def list_links(self, parent, check, on_fix):
+        dialog = LinksDialog(
+            parent, check.findings, check.complete, self.active_label(),
+            on_fix
+        )
+        claude_theme.style_widgets(dialog, self.palette)
+
     def open_help(self, title=None):
         """Show help. It belongs to an open dialog, so both can be used."""
 
@@ -1452,7 +1563,7 @@ class PermissionManager(tk.Tk):
             window for window in self.winfo_children() if isinstance(
                 window,
                 (ReviewDialog, ManualEntryDialog, GeneralSettingsDialog,
-                 RestartDialog)
+                 RestartDialog, RecipesDialog, LinksDialog)
             )
         ]
         parent = dialogs[-1] if dialogs else self
@@ -2012,7 +2123,9 @@ class PermissionManager(tk.Tk):
             on_keep=self.kept_rules.update,
             on_save=self.save_reviewed,
             intro=intro,
-            reasons=reasons
+            reasons=reasons,
+            check_links=self.check_new_links,
+            show_links=self.list_links
         )
         claude_theme.style_widgets(self.review, self.palette)
 
