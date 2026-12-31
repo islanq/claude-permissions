@@ -18,12 +18,21 @@ from claude_rules import (
     apply_changes,
     check_literal,
     describe_rule,
+    diff_rules,
     find_conflicts,
     folder_access,
     parse_manual_path,
+    remove_rules,
+    user_folder,
 )
 from claude_theme import ScrolledText
-from claude_views import FolderSummary, ManualEntryDialog, RuleRow, RulesView
+from claude_views import (
+    FolderSummary,
+    ManualEntryDialog,
+    ReviewDialog,
+    RuleRow,
+    RulesView,
+)
 
 
 ACTIONS = ("Unchanged", "Default", "Allow", "Ask", "Deny")
@@ -92,6 +101,13 @@ PRECEDENCE
 
 A matching denial takes precedence over an allowance.
 
+Global, shared and personal rules are combined, and
+this order applies across all of them. A personal
+allow cannot override a global or shared deny.
+
+When you save, rules that would have no effect are
+listed with ways to correct them.
+
 SCOPE
 
 Recursive
@@ -114,7 +130,14 @@ Personal
 
 Shared
     .claude/settings.json
-    Intended for project-wide settings.
+    Intended for project-wide settings. Its allow rules
+    apply only after you trust the workspace in Claude
+    Code. Its ask and deny rules always apply.
+
+Global
+    .claude/settings.json in your user folder, or in
+    CLAUDE_CONFIG_DIR if that is set. Applies to every
+    project.
 
 BACKUPS
 
@@ -177,8 +200,7 @@ def back_up(path):
     digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:10]
 
     folder = (
-        Path.home()
-        / ".claude"
+        user_folder()
         / "permission-manager-backups"
         / f"{project.name or 'root'}-{digest}"
     )
@@ -201,7 +223,7 @@ class PermissionManager(tk.Tk):
 
         self.title("Claude Permission Manager")
         self.geometry("1100x720")
-        self.minsize(1040, 740)
+        self.minsize(*claude_theme.MINIMUM_SIZE)
 
         self.project = None
         self.settings_path = None
@@ -379,7 +401,7 @@ class PermissionManager(tk.Tk):
 
         help_box = ScrolledText(
             self.help_tab,
-            font=("Consolas", 11),
+            font=(claude_theme.MONO_FONT, 11),
             wrap="word",
             padx=18,
             pady=12
@@ -446,17 +468,17 @@ class PermissionManager(tk.Tk):
             style="Muted.TLabel"
         ).pack(anchor="w", pady=(2, 8))
 
-        controls = ttk.Frame(left)
-        controls.pack(side="bottom", fill="x", pady=(8, 0))
+        self.tree_controls = ttk.Frame(left)
+        self.tree_controls.pack(side="bottom", fill="x", pady=(8, 0))
 
         ttk.Button(
-            controls,
+            self.tree_controls,
             text="Add path...",
             command=self.open_manual_dialog
         ).pack(side="left")
 
         self.remove_manual_button = ttk.Button(
-            controls,
+            self.tree_controls,
             text="Remove added path",
             command=self.remove_manual_path,
             state="disabled"
@@ -464,7 +486,7 @@ class PermissionManager(tk.Tk):
         self.remove_manual_button.pack(side="left", padx=5)
 
         ttk.Button(
-            controls,
+            self.tree_controls,
             text="Uncheck all",
             command=self.clear_checked
         ).pack(side="right")
@@ -584,7 +606,7 @@ class PermissionManager(tk.Tk):
 
         self.preview = ScrolledText(
             right,
-            font=("Consolas", 10),
+            font=(claude_theme.MONO_FONT, 10),
             height=5,
             wrap="word",
             state="disabled"
@@ -607,7 +629,7 @@ class PermissionManager(tk.Tk):
             self.overview,
             text=(
                 "Shows explicit rules in this file only. Overrides are "
-                "checked against your user and project settings, but not "
+                "checked against global, shared and personal settings, but not "
                 "managed or session rules."
             ),
             style="Muted.TLabel"
@@ -621,6 +643,14 @@ class PermissionManager(tk.Tk):
             text="Remove selected rules",
             command=self.remove_rules
         ).pack(side="left")
+
+        self.unused_button = ttk.Button(
+            buttons,
+            text="Remove rules with no effect",
+            command=self.remove_unused_rules,
+            state="disabled"
+        )
+        self.unused_button.pack(side="left", padx=5)
 
         ttk.Button(
             buttons,
@@ -853,15 +883,19 @@ class PermissionManager(tk.Tk):
             self.tree.delete(children[0])
             self.populate_folder(item)
 
+    def settings_file(self):
+        """Return the settings file for the current scope."""
+
+        if self.global_mode:
+            return user_folder() / "settings.json"
+
+        return self.project / ".claude" / SETTINGS[self.config.get()]
+
     def reload_settings(self):
         if self.project is None:
             return
 
-        path = (
-            self.project
-            / ".claude"
-            / SETTINGS[self.config.get()]
-        )
+        path = self.settings_file()
 
         self.settings_path = None
         self.data = {}
@@ -898,8 +932,7 @@ class PermissionManager(tk.Tk):
         Returns the sources and a message for each unreadable file.
         """
 
-        user_folder = Path.home() / ".claude"
-        files = [("User", user_folder / "settings.json", user_folder)]
+        files = [("Global", user_folder() / "settings.json", user_folder())]
 
         if not self.global_mode:
             files += [
@@ -936,8 +969,8 @@ class PermissionManager(tk.Tk):
     def active_label(self):
         """Name the open settings file as load_sources labels it."""
 
-        if self.settings_path == Path.home() / ".claude" / "settings.json":
-            return "User"
+        if self.settings_path == user_folder() / "settings.json":
+            return "Global"
 
         return self.config.get()
 
@@ -954,8 +987,8 @@ class PermissionManager(tk.Tk):
 
         return conflicts, problems
 
-    def new_warnings(self, updated):
-        """Describe rules that would stop having an effect after saving."""
+    def new_conflicts(self, updated):
+        """Return conflicts that saving would create, and any problems."""
 
         def key(conflict):
             return conflict.label, conflict.action, conflict.rule
@@ -965,25 +998,23 @@ class PermissionManager(tk.Tk):
         }
         conflicts, problems = self.find_conflicts(updated)
 
-        return [
-            f"{conflict.action.upper()} {conflict.rule} "
-            f"({conflict.label}) will have no effect: "
-            f"{conflict.by_action.upper()} {conflict.by_rule} "
-            f"({conflict.by_label}) takes precedence."
-            for conflict in conflicts
-            if key(conflict) not in existing
-        ] + problems
+        return [c for c in conflicts if key(c) not in existing], problems
+
+    def describe(self, label, rule):
+        """Describe a rule from the settings file with this label."""
+
+        base = user_folder() if label == "Global" else self.project
+        return describe_rule(rule, base, Path.home())
 
     def refresh_overview(self):
         if self.settings_path is None:
             self.rules.set_rows([])
+            self.unused_button.state(["disabled"])
             self.summary.set("No valid settings loaded.")
             return
 
         permissions = self.data.get("permissions", {})
         label = self.active_label()
-        home = Path.home()
-        base = home / ".claude" if label == "User" else self.project
 
         notes = {
             (conflict.action, conflict.rule): (
@@ -999,12 +1030,13 @@ class PermissionManager(tk.Tk):
                 action,
                 rule,
                 notes.get((action, rule), ""),
-                *describe_rule(rule, base, home)
+                *self.describe(label, rule)
             )
             for action in RULE_TYPES
             for rule in permissions.get(action, [])
         ]
         self.rules.set_rows(rows)
+        self.unused_button.state(["!disabled" if notes else "disabled"])
 
         counts = [
             f"{action.title()}: {len(permissions.get(action, []))}"
@@ -1038,7 +1070,9 @@ class PermissionManager(tk.Tk):
     def location_for(self, path):
         """Return the rule path for a file or folder, without wildcards."""
 
-        if path in self.manual:
+        # In the global file, /path would mean a path in the user folder.
+        # That file is also the shared one if the project is the home folder.
+        if path in self.manual or self.active_label() == "Global":
             return absolute_location(path)
 
         if is_link(path) or path.resolve(strict=True) != path:
@@ -1183,6 +1217,15 @@ class PermissionManager(tk.Tk):
         except (ValueError, OSError) as error:
             messagebox.showerror("Cannot apply rules", str(error))
 
+    def remove_unused_rules(self):
+        label = self.active_label()
+
+        self.confirm_save(remove_rules(self.data, {
+            (conflict.action, conflict.rule)
+            for conflict in self.find_conflicts(self.data)[0]
+            if conflict.label == label
+        }))
+
     def remove_rules(self):
         if self.settings_path is None:
             return
@@ -1216,162 +1259,37 @@ class PermissionManager(tk.Tk):
             )
             return
 
-        before = self.data.get("permissions", {})
-        after = updated.get("permissions", {})
-
-        lines = []
-
-        for key in RULE_TYPES:
-            old = set(before.get(key, []))
-            new = set(after.get(key, []))
-
-            for rule in sorted(old - new):
-                lines.append(f"- {key.upper():<7} {rule}")
-
-            for rule in sorted(new - old):
-                lines.append(f"+ {key.upper():<7} {rule}")
-
-        if not lines:
+        if not diff_rules(self.data, updated):
             messagebox.showinfo(
                 "No changes",
                 "No permission changes detected."
             )
             return
 
-        dialog = tk.Toplevel(self)
-        dialog.title("Review permission changes")
-        dialog.geometry("800x550")
-        dialog.minsize(520, 350)
-        dialog.transient(self)
-        dialog.grab_set()
-
-        dialog.columnconfigure(0, weight=1)
-        dialog.rowconfigure(2, weight=1)
-
-        ttk.Label(
-            dialog,
-            text="Review permission changes",
-            style="Heading.TLabel"
-        ).grid(
-            row=0,
-            column=0,
-            sticky="w",
-            padx=15,
-            pady=12
+        self.review = ReviewDialog(
+            self,
+            before=self.data,
+            updated=updated,
+            path=self.settings_path,
+            label=self.active_label(),
+            find_conflicts=self.new_conflicts,
+            describe=self.describe,
+            on_save=self.save_reviewed
         )
+        claude_theme.style_widgets(self.review, self.palette)
 
-        exists = self.settings_path.exists()
+    def save_reviewed(self, updated):
+        saved = self.save_settings(updated)
 
-        destination = (
-            "Updating existing configuration"
-            if exists
-            else "Creating new configuration"
-        )
-
-        ttk.Label(
-            dialog,
-            text=f"{destination}\n{self.settings_path}",
-            style="Accent.TLabel",
-            wraplength=730
-        ).grid(
-            row=1,
-            column=0,
-            sticky="ew",
-            padx=15,
-            pady=(0, 10)
-        )
-
-        box = ScrolledText(
-            dialog,
-            font=("Consolas", 10),
-            wrap="word",
-            height=10
-        )
-
-        box.grid(
-            row=2,
-            column=0,
-            sticky="nsew",
-            padx=15,
-            pady=5
-        )
-
-        warnings = self.new_warnings(updated)
-
-        for warning in warnings:
-            box.insert("end", f"! {warning}\n\n", "warning")
-
-        for line in lines:
-            tag = "added" if line.startswith("+") else "removed"
-            box.insert("end", line + "\n", tag)
-
-        box.configure(state="disabled")
-
-        controls = ttk.Frame(dialog, padding=15)
-
-        controls.grid(
-            row=3,
-            column=0,
-            sticky="ew"
-        )
-
-        controls.columnconfigure(0, weight=1)
-
-        ttk.Label(
-            controls,
-            text=(
-                f"{len(lines)} pending changes"
-                + (f", {len(warnings)} warnings" if warnings else "")
+        if saved:
+            messagebox.showinfo(
+                "Permissions saved",
+                f"Successfully saved permissions to:\n\n"
+                f"{self.settings_path}",
+                parent=self
             )
-        ).grid(row=0, column=0, sticky="w")
 
-        def commit():
-            try:
-                if self.save_settings(updated):
-                    dialog.destroy()
-
-                    messagebox.showinfo(
-                        "Permissions saved",
-                        f"Successfully saved permissions to:\n\n"
-                        f"{self.settings_path}",
-                        parent=self
-                    )
-
-            except Exception as error:
-                messagebox.showerror(
-                    "Save failed",
-                    f"{type(error).__name__}: {error}",
-                    parent=dialog
-                )
-
-        ttk.Button(
-            controls,
-            text="Cancel",
-            command=dialog.destroy
-        ).grid(row=0, column=1, padx=8)
-
-        save_button = tk.Button(
-            controls,
-            text="Save changes",
-            command=commit,
-            background="#16803C",
-            foreground="white",
-            activebackground="#116530",
-            activeforeground="white",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            cursor="hand2",
-            padx=20,
-            pady=7
-        )
-
-        save_button.grid(row=0, column=2)
-
-        dialog.bind("<Escape>", lambda event: dialog.destroy())
-        dialog.bind("<Control-s>", lambda event: commit())
-
-        claude_theme.style_widgets(dialog, self.palette)
-        dialog.focus_set()
+        return saved
 
     def save_settings(self, updated):
         """Create or update the Claude configuration safely."""
@@ -1474,7 +1392,7 @@ class PermissionManager(tk.Tk):
 
         text = ScrolledText(
             window,
-            font=("Consolas", 10),
+            font=(claude_theme.MONO_FONT, 10),
             wrap="none"
         )
         text.pack(fill="both", expand=True, padx=10, pady=10)

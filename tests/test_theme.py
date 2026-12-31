@@ -140,7 +140,13 @@ class SmallestWindow(AppTestCase):
         app.deiconify()
         app.update()
 
-        for widget in (app.scope_box, app.presets):
+        for widget in (
+            app.scope_box, app.presets, app.tree_controls, app.type_controls
+        ):
+            if widget is app.type_controls:
+                app.tabs.select(app.type_tab)
+                app.update()
+
             with self.subTest(widget=str(widget)):
                 self.assertTrue(widget.winfo_ismapped())
                 self.assertGreaterEqual(
@@ -150,7 +156,22 @@ class SmallestWindow(AppTestCase):
                     widget.winfo_height(), widget.winfo_reqheight()
                 )
 
+        app.tabs.select(app.editor)
+        app.update()
         self.assertGreater(app.preview.winfo_height(), 30)
+
+
+class ExtensionLists(AppTestCase):
+
+    def test_extensions_wrap_inside_the_visible_width(self):
+        app = self.open_app()
+        app.geometry("{}x{}".format(*app.minsize()))
+        app.deiconify()
+        app.tabs.select(app.type_tab)
+        app.update()
+
+        for label in app.extension_labels:
+            self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width())
 
 
 class Launcher(AppTestCase):

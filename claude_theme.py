@@ -5,9 +5,20 @@ import json
 import os
 import tkinter as tk
 
-from pathlib import Path
 from tkinter import scrolledtext, ttk
 
+from claude_rules import user_folder
+
+
+# Fonts that come with each system. Tk quietly substitutes missing ones.
+if os.name == "nt":
+    UI_FONT, MONO_FONT = "Segoe UI", "Consolas"
+    MINIMUM_SIZE = (1040, 740)
+else:
+    UI_FONT, MONO_FONT = "DejaVu Sans", "DejaVu Sans Mono"
+
+    # The usual fonts are wider and taller than on Windows.
+    MINIMUM_SIZE = (1240, 800)
 
 THEMES = ("System", "Light", "Dark")
 
@@ -82,7 +93,7 @@ class ScrolledText(scrolledtext.ScrolledText):
 
 
 def preference_path():
-    return Path.home() / ".claude" / "permission-manager.json"
+    return user_folder() / "permission-manager.json"
 
 
 def load_preferences():
@@ -144,8 +155,8 @@ def apply_theme(root, palette):
         _style_clam(style, palette)
 
     style.configure("Treeview", rowheight=25)
-    style.configure("Title.TLabel", font=("Segoe UI", 16, "bold"))
-    style.configure("Heading.TLabel", font=("Segoe UI", 10, "bold"))
+    style.configure("Title.TLabel", font=(UI_FONT, 16, "bold"))
+    style.configure("Heading.TLabel", font=(UI_FONT, 10, "bold"))
     style.configure("Line.TFrame", background=palette["border"])
     style.configure("Muted.TLabel", foreground=palette["muted"])
     style.configure("Accent.TLabel", foreground=palette["accent"])

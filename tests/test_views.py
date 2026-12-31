@@ -8,8 +8,11 @@ from unittest import mock
 from tests.helpers import AppTestCase
 
 
-def unused_drive():
-    """Return a drive letter that Windows does not know about."""
+def unused_location():
+    """Return a drive or mount point that does not exist here."""
+
+    if os.name != "nt":
+        return Path("/mnt/not-connected")
 
     from claude_drives import SystemPermissionManager
 
@@ -96,7 +99,7 @@ class FolderSummaryPanel(AppTestCase):
         self.assertIn("Allowed", panel.read_text.get())
         self.assertIn("Personal", panel.read_text.get())
         self.assertIn("Denied", panel.edit_text.get())
-        self.assertIn("User", panel.edit_text.get())
+        self.assertIn("Global", panel.edit_text.get())
         self.assertIn("1 rule", panel.inside_text.get())
 
     def test_button_opens_only_the_related_rules(self):
@@ -221,19 +224,47 @@ class RulesOverview(AppTestCase):
         })
 
 
-@unittest.skipUnless(os.name == "nt", "drive letters")
+@unittest.skipIf(os.name == "nt", "single file system")
+class PosixOverview(AppTestCase):
+
+    def test_everything_is_in_one_file_system_group(self):
+        self.write_settings(self.home, {
+            "deny": ["Read(//srv/b/**)", "Read(~/.ssh/**)"],
+            "allow": ["Read(//srv/a)", "WebSearch"],
+        })
+        app = self.open_app(project=False)
+
+        self.assertEqual(
+            [group for group, _ in app.rules.visible_groups()],
+            ["/", "Other tools"]
+        )
+        self.assertEqual(
+            {row.path for row in app.rules.visible_rows()},
+            {"/srv/b/", f"{self.home}/.ssh/", "/srv/a", "Any use"}
+        )
+
+    def test_whole_file_system_rule(self):
+        app = self.open_app(project=False)
+        self.assertEqual(app.patterns_for(Path("/")), ["//**"])
+
+
 class ManualEntries(AppTestCase):
 
     def setUp(self):
         super().setUp()
-        self.drive = unused_drive()
-        self.root = f"//{self.drive.drive[0].lower()}"
+        self.drive = unused_location()
+        self.root = (
+            f"//{self.drive.drive[0].lower()}" if os.name == "nt"
+            else f"/{self.drive}"
+        )
 
+    @unittest.skipUnless(os.name == "nt", "drive letters")
     def test_unavailable_drive_gets_a_folder_rule(self):
         app = self.open_app(project=False)
 
         self.assertEqual(app.patterns_for(self.drive), [self.root + "/**"])
 
+    @unittest.skipUnless(os.name == "nt", "drive letters")
     def test_applying_replaces_the_old_bare_drive_rule(self):
         self.write_settings(self.home, {"deny": [f"Read({self.root})"]})
         app = self.open_app(project=False)
@@ -252,7 +283,7 @@ class ManualEntries(AppTestCase):
     def test_manual_entry_is_ticked_and_makes_rules_in_every_scope(self):
         for project in (True, False):
             app = self.open_app(project=project)
-            app.add_manual_path(f"{self.drive}Photos")
+            app.add_manual_path(str(self.drive / "Photos"))
             app.read_action.set("Deny")
 
             with self.subTest(project=project):
@@ -263,16 +294,16 @@ class ManualEntries(AppTestCase):
 
     def test_manual_file(self):
         app = self.open_app()
-        app.add_manual_path(f"{self.drive}notes.txt", folder=False)
+        app.add_manual_path(str(self.drive / "notes.txt"), folder=False)
 
         self.assertEqual(
-            app.patterns_for(Path(f"{self.drive}notes.txt")),
+            app.patterns_for(self.drive / "notes.txt"),
             [f"{self.root}/notes.txt"]
         )
 
     def test_without_subfolders_explains_that_files_are_unknown(self):
         app = self.open_app()
-        app.add_manual_path(f"{self.drive}Photos")
+        app.add_manual_path(str(self.drive / "Photos"))
         app.recursive.set(False)
         app.read_action.set("Deny")
 
@@ -281,7 +312,7 @@ class ManualEntries(AppTestCase):
 
     def test_entry_survives_refresh_unticked_and_can_be_removed(self):
         app = self.open_app(project=False)
-        path = Path(f"{self.drive}Photos")
+        path = self.drive / "Photos"
         app.add_manual_path(str(path))
         app.refresh()
         self.assertEqual(app.selected_paths(), [])
@@ -292,14 +323,14 @@ class ManualEntries(AppTestCase):
 
     def test_adding_twice_keeps_one_entry(self):
         app = self.open_app()
-        app.add_manual_path(f"{self.drive}Photos")
-        app.add_manual_path(f"{self.drive}photos\\")
+        app.add_manual_path(str(self.drive / "Photos"))
+        app.add_manual_path(str(self.drive / "Photos") + os.sep)
 
         self.assertEqual(len(app.manual), 1)
 
     def test_file_types_accept_manual_folder(self):
         app = self.open_app()
-        app.add_manual_path(f"{self.drive}Photos")
+        app.add_manual_path(str(self.drive / "Photos"))
         app.type_scope.set("Checked drives and folders")
         app.custom_extensions.set("raw")
         app.type_preset("Deny", "Unchanged")

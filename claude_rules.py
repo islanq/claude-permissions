@@ -6,7 +6,7 @@ import re
 
 from collections import namedtuple
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 # Strongest first: Claude Code checks deny, then ask, then allow.
@@ -36,6 +36,13 @@ Access = namedtuple("Access", "read edit inside related")
 ALL_DRIVES = "All drives"
 RELATIVE = "Current folder"
 OTHER = "Other tools"
+
+
+def user_folder():
+    """Return the folder with Claude Code's global settings."""
+
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override).resolve() if override else Path.home() / ".claude"
 
 
 def check_literal(text):
@@ -69,6 +76,36 @@ def apply_changes(data, changes):
         del updated["permissions"]
 
     return updated
+
+
+def remove_rules(data, rules):
+    """Return a copy of the settings without some (action, rule) pairs."""
+
+    updated = copy.deepcopy(data)
+    permissions = updated.get("permissions", {})
+
+    for key in RULE_TYPES:
+        if key in permissions:
+            permissions[key] = [
+                rule for rule in permissions[key] if (key, rule) not in rules
+            ]
+
+    return updated
+
+
+def diff_rules(before, after):
+    """List the differences as ("-" or "+", action, rule)."""
+
+    changes = []
+
+    for key in RULE_TYPES:
+        old = set(before.get("permissions", {}).get(key, []))
+        new = set(after.get("permissions", {}).get(key, []))
+
+        changes += [("-", key, rule) for rule in sorted(old - new)]
+        changes += [("+", key, rule) for rule in sorted(new - old)]
+
+    return changes
 
 
 def find_conflicts(sources, home, cwd):

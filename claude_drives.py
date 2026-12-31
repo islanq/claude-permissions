@@ -20,6 +20,8 @@ DRIVE_TYPES = {
     6: "RAM Disk",
 }
 
+COMPUTER = "This PC" if os.name == "nt" else "This computer"
+
 
 class SystemPermissionManager(PermissionManager):
 
@@ -36,7 +38,7 @@ class SystemPermissionManager(PermissionManager):
     def create_toolbar(self, toolbar):
         ttk.Button(
             toolbar,
-            text="This PC",
+            text=COMPUTER,
             command=self.load_system
         ).pack(side="left")
 
@@ -119,22 +121,18 @@ class SystemPermissionManager(PermissionManager):
         return f"{description} ({path.drive})"
 
     def load_system(self):
-        """Display This PC and all mounted drive letters."""
+        """Display the computer and all mounted drives."""
 
         self.global_mode = True
         self.scope.set("Global")
 
-        # The inherited settings loader constructs:
-        # <project>/.claude/settings.json
-        #
-        # Using the home directory therefore selects
-        # the user-level Claude configuration.
-
+        # Global rules are not tied to a project. The home folder stands in
+        # for one, and settings_file() picks the global settings.
         self.project = Path.home()
         self.config.set("Shared")
 
         self.location.set(
-            "This PC  •  Global user permissions"
+            f"{COMPUTER}  •  Global user permissions"
         )
 
         self.reset_tree()
@@ -142,7 +140,7 @@ class SystemPermissionManager(PermissionManager):
         root = self.tree.insert(
             "",
             0,
-            text="This PC",
+            text=COMPUTER,
             open=True
         )
 

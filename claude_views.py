@@ -1,23 +1,53 @@
-"""Reusable panels: folder summary, rules list and path entry."""
+"""Reusable panels and dialogs."""
 
+import os
 import tkinter as tk
 
 from collections import namedtuple
 from tkinter import ttk
 
 from claude_rules import (
-    ALL_DRIVES, OTHER, RELATIVE, RULE_TYPES, describe_rule
+    ALL_DRIVES, OTHER, RELATIVE, RULE_TYPES,
+    describe_rule, diff_rules, remove_rules
 )
+from claude_theme import MONO_FONT, UI_FONT, ScrolledText
 
 
 # A rule prepared for display. "path" uses the operating system's style.
 RuleRow = namedtuple("RuleRow", "action rule note tool group path")
+
+EXAMPLE_PATHS = (
+    "Y:\\ or Y:\\Photos" if os.name == "nt" else "/mnt/usb or /mnt/usb/photos"
+)
 
 RESULTS = {"deny": "Denied", "ask": "Asks first", "allow": "Allowed"}
 
 
 def count_of(number, noun):
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def make_modal(window):
+    """Block the other windows once this one is visible.
+
+    Linux refuses to do this for a window that is not on screen yet.
+    """
+
+    def grab(event):
+        if event.widget is window:
+            window.unbind("<Visibility>")
+            window.grab_set()
+
+    window.bind("<Visibility>", grab)
+
+
+def shorten(path, limit=44):
+    """Cut the middle out of a long path, keeping both ends."""
+
+    if len(path) <= limit:
+        return path
+
+    return f"{path[:limit // 3]}…{path[-(limit - limit // 3 - 1):]}"
 
 
 class FolderSummary(ttk.Frame):
@@ -151,7 +181,7 @@ class RulesView(ttk.Frame):
     COLUMNS = {
         "path": ("Location", 330),
         "action": ("Permission", 95),
-        "tool": ("Tool", 75),
+        "tool": ("Tool", 90),
         "rule": ("Rule as written", 300),
         "note": ("No effect because of", 280),
     }
@@ -425,6 +455,308 @@ class RulesView(ttk.Frame):
         return [self.row_items[item] for item in dict.fromkeys(items)]
 
 
+class ReviewDialog(tk.Toplevel):
+    """Shows pending changes and helps correct rules with no effect."""
+
+    def __init__(
+        self, parent, before, updated, path, label,
+        find_conflicts, describe, on_save
+    ):
+        super().__init__(parent)
+
+        self.before = before
+        self.requested = updated
+        self.pending = updated
+        self.label = label
+        self.find_conflicts = find_conflicts
+        self.describe = describe
+        self.on_save = on_save
+
+        self.conflicts = []
+
+        # Stronger rules the user chose to remove, as (action, rule).
+        self.removed_stronger = frozenset()
+
+        self.message = tk.StringVar()
+        self.explanation = tk.StringVar()
+        self.count = tk.StringVar()
+
+        self.title("Review permission changes")
+        self.geometry("920x680")
+        self.minsize(900, 560)
+        self.transient(parent)
+
+        self.create_header(path)
+        self.create_controls()
+        self.create_conflict_panel()
+
+        self.changes = ScrolledText(
+            self, font=(MONO_FONT, 10), wrap="word", height=6
+        )
+        self.changes.pack(fill="both", expand=True, padx=15, pady=5)
+
+        self.bind("<Escape>", lambda event: self.destroy())
+        self.bind("<Control-s>", lambda event: self.save())
+
+        self.refresh()
+        make_modal(self)
+        self.focus_set()
+
+    def create_header(self, path):
+        action = "Updating" if path.exists() else "Creating"
+
+        self.header = ttk.Frame(self, padding=(15, 12, 15, 8))
+        self.header.pack(fill="x")
+
+        ttk.Label(
+            self.header, text="Review permission changes",
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self.header, text=f"{action} {path}", style="Accent.TLabel",
+            wraplength=870
+        ).pack(anchor="w", pady=(6, 0))
+
+    def create_controls(self):
+        bar = ttk.Frame(self, padding=15)
+        bar.pack(side="bottom", fill="x")
+
+        ttk.Label(bar, textvariable=self.count).pack(side="left")
+
+        self.save_button = tk.Button(
+            bar,
+            command=self.save,
+            background="#16803C",
+            foreground="white",
+            activebackground="#116530",
+            activeforeground="white",
+            font=(UI_FONT, 10, "bold"),
+            relief="flat",
+            cursor="hand2",
+            padx=20,
+            pady=7
+        )
+        self.save_button.pack(side="right")
+
+        ttk.Button(
+            bar, text="Cancel", command=self.destroy
+        ).pack(side="right", padx=8)
+
+        self.undo_button = ttk.Button(
+            bar, text="Undo corrections", command=self.undo
+        )
+        self.undo_button.pack(side="right")
+
+        ttk.Label(
+            self, textvariable=self.message, style="Ask.TLabel",
+            wraplength=870, padding=(15, 0)
+        ).pack(side="bottom", fill="x")
+
+    def create_conflict_panel(self):
+        self.conflict_panel = ttk.Frame(self, padding=(15, 0, 15, 8))
+
+        ttk.Label(
+            self.conflict_panel, text="Rules that would have no effect",
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self.conflict_panel, textvariable=self.explanation,
+            style="Muted.TLabel", wraplength=870
+        ).pack(anchor="w", pady=(2, 6))
+
+        buttons = ttk.Frame(self.conflict_panel)
+        buttons.pack(side="bottom", fill="x", pady=(8, 0))
+
+        self.drop_button = ttk.Button(buttons, command=self.drop_unused)
+        self.drop_button.pack(side="left")
+
+        self.stronger_button = ttk.Button(
+            buttons, command=self.remove_stronger
+        )
+        self.stronger_button.pack(side="left", padx=5)
+
+        frame = ttk.Frame(self.conflict_panel)
+        frame.pack(fill="both", expand=True)
+
+        self.conflict_list = ttk.Treeview(
+            frame, columns=("weak", "strong"), show="headings", height=5
+        )
+        self.conflict_list.heading(
+            "weak", text="Rule with no effect", anchor="w"
+        )
+        self.conflict_list.heading("strong", text="Overridden by", anchor="w")
+
+        scroll = ttk.Scrollbar(frame, command=self.conflict_list.yview)
+        self.conflict_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.conflict_list.pack(fill="both", expand=True)
+
+        self.conflict_list.bind(
+            "<<TreeviewSelect>>", lambda event: self.update_corrections()
+        )
+
+    def text_for(self, label, action, rule):
+        described = self.describe(label, rule)
+        return (
+            f"{action.title()} {described.tool}  {shorten(described.path)}"
+            f"  ({label})"
+        )
+
+    def refresh(self):
+        self.conflicts, problems = self.find_conflicts(self.pending)
+        changes = diff_rules(self.before, self.pending)
+
+        self.changes.configure(state="normal")
+        self.changes.delete("1.0", "end")
+
+        for sign, action, rule in changes:
+            self.changes.insert(
+                "end",
+                f"{sign} {action.upper():<7} {rule}\n",
+                "added" if sign == "+" else "removed"
+            )
+
+        self.changes.configure(state="disabled")
+
+        self.conflict_list.delete(*self.conflict_list.get_children())
+
+        for index, conflict in enumerate(self.conflicts):
+            self.conflict_list.insert(
+                "", "end", iid=str(index), values=(
+                    self.text_for(
+                        conflict.label, conflict.action, conflict.rule
+                    ),
+                    self.text_for(
+                        conflict.by_label, conflict.by_action,
+                        conflict.by_rule
+                    )
+                )
+            )
+
+        if self.conflicts:
+            self.conflict_panel.pack(fill="x", after=self.header)
+        else:
+            self.conflict_panel.pack_forget()
+
+        self.update_corrections()
+        self.update_message(changes, problems)
+
+        self.count.set(
+            f"{count_of(len(changes), 'pending change')}"
+            if changes else "No changes left to save"
+        )
+        self.save_button.configure(
+            text="Save anyway" if self.conflicts else "Save changes",
+            state="normal" if changes else "disabled"
+        )
+        self.undo_button.state([
+            "disabled" if self.pending == self.requested else "!disabled"
+        ])
+
+    def update_message(self, changes, problems):
+        lines = list(problems)
+
+        # Removing a rule that was never saved does not add access.
+        if any(
+            sign == "-" and (action, rule) in self.removed_stronger
+            for sign, action, rule in changes
+        ):
+            lines.append(
+                "Removing a stronger rule gives Claude more access than "
+                "before. Check the list above."
+            )
+
+        if self.label == "Shared" and any(
+            sign == "+" and action == "allow" for sign, action, _ in changes
+        ):
+            lines.append(
+                "Shared allow rules apply only after you trust this "
+                "workspace in Claude Code."
+            )
+
+        self.message.set("\n".join(lines))
+
+    def chosen(self):
+        """Return the selected conflicts, or all when none are selected."""
+
+        selected = self.conflict_list.selection()
+        return [self.conflicts[int(item)] for item in selected] or (
+            self.conflicts
+        )
+
+    def unused_rules(self):
+        return {
+            (c.action, c.rule) for c in self.chosen() if c.label == self.label
+        }
+
+    def stronger_rules(self):
+        return {
+            (c.by_action, c.by_rule) for c in self.chosen()
+            if c.by_label == self.label
+        }
+
+    def update_corrections(self):
+        unused = len(self.unused_rules())
+        stronger = len(self.stronger_rules())
+
+        self.drop_button.configure(
+            text=f"Remove {count_of(unused, 'rule')} with no effect "
+                 "(suggested)" if unused else "Remove rules with no effect"
+        )
+        self.drop_button.state(["!disabled" if unused else "disabled"])
+
+        self.stronger_button.configure(
+            text=f"Remove {count_of(stronger, 'overriding rule')} instead"
+            if stronger else "Remove overriding rules instead"
+        )
+        self.stronger_button.state(
+            ["!disabled" if stronger else "disabled"]
+        )
+
+        text = (
+            "Deny beats ask, and ask beats allow, across global, shared and "
+            "personal settings. Corrections apply to the selected rows, or "
+            "to all of them."
+        )
+
+        others = sorted(
+            {
+                label for c in self.chosen() for label in (c.label, c.by_label)
+            } - {self.label}
+        )
+
+        if others:
+            text += (
+                f" To change a rule in {' or '.join(others)} settings, "
+                "switch the configuration scope."
+            )
+
+        self.explanation.set(text)
+
+    def drop_unused(self):
+        self.pending = remove_rules(self.pending, self.unused_rules())
+        self.refresh()
+
+    def remove_stronger(self):
+        stronger = self.stronger_rules()
+        self.removed_stronger = self.removed_stronger | stronger
+        self.pending = remove_rules(self.pending, stronger)
+        self.refresh()
+
+    def undo(self):
+        self.pending = self.requested
+        self.removed_stronger = frozenset()
+        self.refresh()
+
+    def save(self):
+        if diff_rules(self.before, self.pending) and self.on_save(
+            self.pending
+        ):
+            self.destroy()
+
+
 class ManualEntryDialog(tk.Toplevel):
     """Asks for a path that is not connected or not listed."""
 
@@ -450,7 +782,7 @@ class ManualEntryDialog(tk.Toplevel):
         ttk.Label(
             body,
             text=(
-                "Type the full path, for example Y:\\ or Y:\\Photos. "
+                f"Type the full path, for example {EXAMPLE_PATHS}. "
                 "It does not need to be connected."
             ),
             style="Muted.TLabel"
@@ -481,6 +813,7 @@ class ManualEntryDialog(tk.Toplevel):
 
         self.bind("<Return>", lambda event: self.add())
         self.bind("<Escape>", lambda event: self.destroy())
+        make_modal(self)
         entry.focus_set()
 
     def add(self):

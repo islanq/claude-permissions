@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 
@@ -23,6 +24,11 @@ class AppTestCase(unittest.TestCase):
         patcher = mock.patch.object(Path, "home", return_value=self.home)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
         self.dialogs = []
 
