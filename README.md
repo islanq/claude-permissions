@@ -6,7 +6,7 @@ Choose what [Claude Code](https://code.claude.com/docs) may read, edit and run o
 
 [![Tests](https://github.com/islanq/claude-permissions/actions/workflows/tests.yml/badge.svg)](https://github.com/islanq/claude-permissions/actions/workflows/tests.yml)
 
-![The file explorer: a checked drive on the left, its permissions and the new rule on the right](docs/images/explorer.png)
+![The file explorer: names colored by permission on the left, the permissions of the chosen folder and the new rule on the right](docs/images/explorer.png)
 
 Claude Code keeps its permissions as rules in settings files, such as `Read(//d/Photos/**)`. This app shows them as ordinary files and folders. You check what you mean, choose **Allow**, **Ask first** or **Block**, and review every change before it is saved.
 
@@ -39,6 +39,7 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 - **Choose files...** and **Add path...** set permissions for single files, several files and folders at once, or a drive that is not connected.
 - **Permissions > Common patterns...** has ready-made rules, for example to let agents ask you for access, or to let Claude work freely in each project folder.
 - Before saving, the app looks for links and junctions that lead around your rules, and offers to cover the real place too. **Permissions > Check links and junctions...** does this for all saved rules.
+- The file tree shows what the saved rules do to each item, in color and in words: red for blocked, amber for asks first, green for allowed.
 - Typed paths can use `*` and `**`. **Add path...** says in plain words what such a path covers, offers a correction you can click, and shows real examples.
 - **Permissions > Ask before private Windows records...** makes Claude ask before it runs commands that show event logs, crash dumps or reliability history. On Windows, the app points it out while this is missing.
 - **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
@@ -141,6 +142,7 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_import.py`, `claude_export.py` | Reading suggestions, and writing permission summaries |
 | `claude_links.py` | Finding links and junctions that lead around rules |
 | `claude_recipes.py` | Ready-made rules for common wishes |
+| `claude_status.py` | The color and words for each item in the file tree |
 | `claude_running.py` | Finding running Claude programs, and restarting the Claude app |
 | `claude_picker.py` | The window to browse for several files and folders |
 | `skills/project-permissions/` | The skill, its scripts and its advice per type of project |
