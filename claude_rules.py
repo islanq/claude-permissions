@@ -767,8 +767,9 @@ def describe_rule(rule, base, home):
     elif pattern.startswith("/"):
         start, rest = _segments(base), pattern[1:]
     else:
+        path = pattern.removeprefix("./").replace("/", separator)
         return Described(
-            tool, RELATIVE, pattern.removeprefix("./").replace("/", separator)
+            tool, RELATIVE, "All files in it" if path == "**" else path
         )
 
     parts = start + [part for part in rest.split("/") if part]

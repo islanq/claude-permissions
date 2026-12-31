@@ -15,7 +15,7 @@ from claude_patterns import (
 )
 from claude_rules import (
     ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES, SETTINGS_GROUP,
-    describe_rule, diff_rules, is_setting, keep_original, list_changes,
+    apply_changes, describe_rule, diff_rules, is_setting, keep_original, list_changes,
     project_only, remove_rules
 )
 from claude_settings import (
@@ -863,9 +863,21 @@ class ReviewDialog(tk.Toplevel):
     def __init__(
         self, parent, before, updated, path, label,
         find_conflicts, find_blocked, recommend, describe, on_keep, on_save,
-        intro="", reasons=None
+        intro="", reasons=None, check_links=None, show_links=None
     ):
+        """check_links(result) starts a LinkCheck, or returns None.
+
+        show_links(dialog, check, on_fix) lists what it found.
+        """
+
         super().__init__(parent)
+
+        self.check_links = check_links
+        self.show_links = show_links
+        self.link_check = None
+        self.link_timer = None
+        self.checked_links = None       # The settings that were checked.
+        self.links_seen = False
 
         self.before = before
         self.requested = updated
@@ -957,10 +969,19 @@ class ReviewDialog(tk.Toplevel):
         )
         self.undo_button.pack(side="right")
 
-        ttk.Label(
+        self.message_label = ttk.Label(
             self, textvariable=self.message, style="Ask.TLabel",
             wraplength=870, padding=(15, 0)
-        ).pack(side="bottom", fill="x")
+        )
+        self.message_label.pack(side="bottom", fill="x")
+
+        self.link_row = ttk.Frame(self, padding=(15, 0))
+        self.link_label = ttk.Label(self.link_row)
+        self.link_label.pack(side="left")
+        self.link_button = ttk.Button(
+            self.link_row, text="Show...", style="Link.TButton",
+            command=self.open_links
+        )
 
     def create_access_panel(self):
         self.access_panel = ttk.Frame(self, padding=(15, 0, 15, 10))
@@ -1130,6 +1151,99 @@ class ReviewDialog(tk.Toplevel):
         self.undo_button.state([
             "disabled" if self.pending == self.requested else "!disabled"
         ])
+        self.start_link_check(result)
+
+    def start_link_check(self, result):
+        """Look for links around the new rules, without a wait."""
+
+        if not self.check_links or result == self.checked_links:
+            return
+
+        self.stop_link_check()
+        self.checked_links = result
+        self.links_seen = False
+        self.link_row.pack_forget()
+        self.link_check = self.check_links(result)
+
+        if self.link_check:
+            self.link_check.start()
+            self.link_timer = self.after(50, self.watch_links)
+
+    def watch_links(self):
+        self.link_timer = None
+
+        if self.link_check.is_alive():
+            self.link_timer = self.after(50, self.watch_links)
+        else:
+            self.announce_links()
+
+    def announce_links(self):
+        found = self.link_check.findings
+
+        if not found and self.link_check.complete:
+            return
+
+        serious = sum(item.serious for item in found)
+        number = serious or len(found)
+
+        if not found:
+            text = ("There was not enough time to look for links in all of "
+                    "these folders.")
+        elif serious:
+            text = (f"{count_of(number, 'link')} "
+                    f"{'leaves' if number == 1 else 'leave'} something open "
+                    "that these rules seem to cover.")
+        else:
+            text = (f"{count_of(number, 'link')} "
+                    + ("leads to another place." if number == 1
+                       else "lead to other places."))
+
+        self.link_label.configure(
+            text=text, style="Ask.TLabel" if serious else "Muted.TLabel"
+        )
+
+        if found:
+            self.link_button.pack(side="left", padx=10)
+        else:
+            self.link_button.pack_forget()
+
+        self.link_row.pack(
+            side="bottom", fill="x", pady=(0, 4), after=self.message_label
+        )
+
+    def open_links(self):
+        self.links_seen = True
+        self.show_links(self, self.link_check, lambda fixes: self.correct(
+            lambda data: apply_changes(data, fixes)
+        ))
+
+    def must_see_links(self):
+        """Show ways around the rules once before saving."""
+
+        if not self.link_check or self.links_seen:
+            return False
+
+        # It ends by itself after a few seconds.
+        self.link_check.join()
+
+        if not any(item.serious for item in self.link_check.findings):
+            return False
+
+        self.announce_links()
+        self.open_links()
+        return True
+
+    def stop_link_check(self):
+        if self.link_check:
+            self.link_check.stop()
+
+        if self.link_timer:
+            self.after_cancel(self.link_timer)
+            self.link_timer = None
+
+    def destroy(self):
+        self.stop_link_check()
+        super().destroy()
 
     def update_access(self, changes):
         """Warn about blocked files, or explain the recommendation."""
@@ -1279,6 +1393,9 @@ class ReviewDialog(tk.Toplevel):
 
     def save(self):
         result = self.result()
+
+        if self.must_see_links():
+            return
 
         if diff_rules(self.before, result) and self.on_save(result):
             self.destroy()

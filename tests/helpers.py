@@ -11,6 +11,9 @@ from unittest import mock
 class AppTestCase(unittest.TestCase):
     """Run the real app against a throwaway home folder and project."""
 
+    # Off by default, as rules for made-up paths could match real folders.
+    check_links = False
+
     def setUp(self):
         # A window that never settles would otherwise hang the whole run.
         faulthandler.dump_traceback_later(60, exit=True)
@@ -42,6 +45,12 @@ class AppTestCase(unittest.TestCase):
         )
         self.running = patcher.start()
         self.addCleanup(patcher.stop)
+
+        if not self.check_links:
+            patcher = mock.patch("claude_permissions.PermissionManager"
+                                 ".check_new_links", return_value=None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         self.dialogs = []
 
