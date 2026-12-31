@@ -230,7 +230,7 @@ class PermissionManager(tk.Tk):
 
         self.title("Claude Permission Manager")
         self.geometry("1100x720")
-        self.minsize(*claude_theme.MINIMUM_SIZE)
+        self.minsize(*claude_theme.minimum_size(self))
         self.window_icons = claude_theme.set_window_icon(self)
 
         self.project = None

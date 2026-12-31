@@ -119,6 +119,11 @@ class Notice(AppTestCase):
                 widget.winfo_width(), widget.winfo_reqwidth()
             )
 
+    def test_it_fits_the_smallest_window_with_larger_text(self):
+        self.use_text_size()
+        self.need_screen(self.open_on(project=False), 1400, 1000)
+        self.test_it_fits_the_smallest_window()
+
     def test_the_choice_to_hide_it_is_remembered(self):
         app = self.open_on(project=False)
         app.hide_records_button.invoke()

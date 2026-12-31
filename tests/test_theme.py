@@ -2,6 +2,8 @@ import unittest
 
 from unittest import mock
 
+import claude_theme
+
 from tests.helpers import AppTestCase
 
 
@@ -32,8 +34,6 @@ class Themes(AppTestCase):
             self.assertEqual(app.palette["dark"], dark)
 
     def test_damaged_preference_file_falls_back_to_system(self):
-        import claude_theme
-
         claude_theme.preference_path().parent.mkdir(parents=True)
         claude_theme.preference_path().write_text("[1", encoding="utf-8")
 
@@ -171,6 +171,11 @@ class SmallestWindow(AppTestCase):
         app.update()
         self.assertGreater(app.preview.winfo_height(), 30)
 
+    def test_everything_stays_visible_with_larger_text(self):
+        self.use_text_size()
+        self.need_screen(self.open_app(), 1400, 1000)
+        self.test_scope_presets_and_preview_stay_visible()
+
     def test_resizing_makes_room_for_the_buttons_on_the_left(self):
         app = self.open_app()
 
@@ -194,6 +199,47 @@ class SmallestWindow(AppTestCase):
             self.assertGreaterEqual(
                 controls.winfo_width(), controls.winfo_reqwidth()
             )
+
+
+class MinimumSize(AppTestCase):
+
+    def size_on(self, app, width, height):
+        with (
+            mock.patch.object(app, "winfo_screenwidth", return_value=width),
+            mock.patch.object(app, "winfo_screenheight", return_value=height)
+        ):
+            return claude_theme.minimum_size(app)
+
+    def test_normal_text_keeps_the_usual_size(self):
+        app = self.open_app()
+        self.assertEqual(app.minsize(), claude_theme.MINIMUM_SIZE)
+
+    def test_larger_text_needs_a_larger_window(self):
+        self.use_text_size()
+        width, height = self.size_on(self.open_app(), 3840, 2160)
+        self.assertGreater(width, claude_theme.MINIMUM_SIZE[0])
+        self.assertGreater(height, claude_theme.MINIMUM_SIZE[1])
+
+    def test_smaller_text_keeps_the_usual_size(self):
+        self.use_text_size(80)
+        self.assertEqual(
+            self.size_on(self.open_app(), 3840, 2160),
+            claude_theme.MINIMUM_SIZE
+        )
+
+    def test_growth_stops_at_the_edge_of_the_screen(self):
+        self.use_text_size(200)
+        app = self.open_app()
+        width, height = self.size_on(app, 1400, 1000)
+        self.assertGreater(width, claude_theme.MINIMUM_SIZE[0])
+        self.assertGreater(height, claude_theme.MINIMUM_SIZE[1])
+        self.assertLess(width, 1400)
+        self.assertLess(height, 1000)
+
+        # A screen that is too small already gets no larger window.
+        self.assertEqual(
+            self.size_on(app, 1024, 768), claude_theme.MINIMUM_SIZE
+        )
 
 
 class ExtensionLists(AppTestCase):

@@ -2,11 +2,12 @@
 
 import ctypes
 import json
+import math
 import os
 import sys
 import tkinter as tk
 
-from tkinter import scrolledtext, ttk
+from tkinter import font, scrolledtext, ttk
 
 import claude_icons
 
@@ -25,6 +26,12 @@ else:
 
     # The usual fonts are wider and taller than on Windows.
     MINIMUM_SIZE = (1240, 800)
+
+# The height in pixels of normal text, which MINIMUM_SIZE is meant for.
+NORMAL_TEXT = 13 if sys.platform == "darwin" else 12
+
+# Room for the window's own frame and the taskbar.
+SCREEN_MARGIN = (16, 80)
 
 THEMES = ("System", "Light", "Dark")
 
@@ -211,6 +218,28 @@ def apply_theme(root, palette):
         )
 
     style_widgets(root, palette)
+
+
+def minimum_size(root):
+    """Return MINIMUM_SIZE, enlarged for larger text if the screen allows."""
+
+    current = font.nametofont("TkDefaultFont", root)
+    normal = current.copy()
+    normal.configure(size=-NORMAL_TEXT)
+    sample = "The quick brown fox jumps over the lazy dog"
+
+    growth = (
+        current.measure(sample) / normal.measure(sample),
+        current.metrics("linespace") / normal.metrics("linespace")
+    )
+    screen = (root.winfo_screenwidth(), root.winfo_screenheight())
+
+    return tuple(
+        max(usual, min(math.ceil(usual * factor), available - margin))
+        for usual, factor, available, margin in zip(
+            MINIMUM_SIZE, growth, screen, SCREEN_MARGIN
+        )
+    )
 
 
 def keep_controls_visible(split, controls, padding):
