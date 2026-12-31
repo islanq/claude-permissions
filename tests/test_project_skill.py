@@ -231,10 +231,13 @@ class Scan(FolderTestCase):
 
     def test_marks_names_that_cannot_be_used_in_rules(self):
         self.write({"package.json": "{}", "pages/[id]/a.ts": "",
-                    "[old]/a.ts": "", "(new)/a.ts": ""})
+                    "[old]/a.ts": "", "(new)/a.ts": "",
+                    "!first/a.ts": "", "late!r/a.ts": ""})
         self.scan()
         self.assertFalse(self.folders["/[old]"]["usable_in_rule"])
         self.assertNotIn("usable_in_rule", self.folders["/(new)"])
+        self.assertFalse(self.folders["/!first"]["usable_in_rule"])
+        self.assertNotIn("usable_in_rule", self.folders["/late!r"])
 
     def test_plain_words_are_not_evidence_for_the_manifest_folder(self):
         self.write({"apps/web/package.json": '{"name": "web", "main": "a.js"}',

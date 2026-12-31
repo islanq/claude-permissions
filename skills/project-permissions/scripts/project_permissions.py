@@ -39,8 +39,9 @@ MAX_FILE_SIZE = 512 * 1024
 MAX_LISTED = 80
 RECENT_COMMITS = 100
 
-# Characters with special meaning in rules. Parentheses are literal.
-SPECIAL_CHARACTERS = "*?[]!\\\r\n"
+# Characters with special meaning in rules. Parentheses are literal, and so
+# is ! unless a path starts with it.
+SPECIAL_CHARACTERS = "*?[]\\\r\n"
 
 STACKS = {
     "package.json": "Node.js", "tsconfig*.json": "TypeScript",
@@ -201,7 +202,9 @@ def matches(name, patterns):
 
 
 def usable_in_rule(path):
-    return not any(char in path for char in SPECIAL_CHARACTERS)
+    return not path.lstrip("/").startswith("!") and not any(
+        char in path for char in SPECIAL_CHARACTERS
+    )
 
 
 def is_network(path):
@@ -3722,7 +3725,7 @@ class Comparison:
                  if "entry" in change and change["entry"][0] != FOLDERS]
         unclear = [
             rule for rule in rules if split_rule(rule)[0] in ("Read", "Edit")
-            and re.search(r"[*?\[!]", re.sub(r"/\*\*?\)$", "",
+            and re.search(r"[*?\[]|\(!", re.sub(r"/\*\*?\)$", "",
                                              rule.replace("(*)", "")))
         ]
 

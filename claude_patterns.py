@@ -152,10 +152,10 @@ def _correct_names(names, windows, problems):
                                 if char.isprintable()
                             )))
 
-        if re.search(r"[\[\]!]", allowed):
-            problems.append("[ ] and ! have a special meaning in rules. A ? "
+        if re.search(r"[\[\]]", allowed):
+            problems.append("[ ] have a special meaning in rules. A ? "
                             "stands for any one character instead.")
-            allowed = re.sub(r"[\[\]!]", "?", allowed)
+            allowed = re.sub(r"[\[\]]", "?", allowed)
 
         if "**" in allowed and allowed != "**":
             problems.append("** stands for folders, so it must be on its own "

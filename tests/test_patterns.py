@@ -50,6 +50,7 @@ class ReadPath(unittest.TestCase):
             ("C:/a/**/**/b.txt", "C:\\a\\**\\b.txt"),
             ("C:/a/log**", "C:\\a\\log*"),
             ("C:/a/b[1].txt", "C:\\a\\b?1?.txt"),
+            ("C:/a/!!b[1].txt", "C:\\a\\!!b?1?.txt"),
             ("C:/a/b.txt>", "C:\\a\\b.txt"),
             ("C:/a|b/**.t<xt", "C:\\ab\\**\\*.txt"),
         ):

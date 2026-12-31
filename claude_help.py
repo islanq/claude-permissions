@@ -294,6 +294,7 @@ Read(.env): any file with this name, in the current folder or below it. [[paths]
 * matches any part of one name, such as *.pdf.
 ** matches folders at every depth.
 ? matches one character.
+A name may contain !, but a rule must not start with it. For a name such as !old directly in the project, the app writes ?old.
 "Add path..." accepts these too. While you type, it says in words what the path covers, suggests a correction if something is wrong, and lists files it applies to right now. For example, C:\\Work\\*\\notes.txt covers notes.txt in folders one level below Work, and C:\\Work\\**\\notes.txt covers it at any depth.
 A folder that ends in /* covers its subfolders too, just like /**. [[paths]]
 
