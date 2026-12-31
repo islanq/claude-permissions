@@ -2,12 +2,13 @@
 
 import os
 import tkinter as tk
+import webbrowser
 
 from collections import namedtuple
 from tkinter import ttk
 
 from claude_rules import (
-    ALL_DRIVES, OTHER, RELATIVE, RULE_TYPES,
+    ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES,
     describe_rule, diff_rules, remove_rules
 )
 from claude_theme import MONO_FONT, UI_FONT, ScrolledText
@@ -18,6 +19,16 @@ RuleRow = namedtuple("RuleRow", "action rule note tool group path")
 
 EXAMPLE_PATHS = (
     "Y:\\ or Y:\\Photos" if os.name == "nt" else "/mnt/usb or /mnt/usb/photos"
+)
+
+DOCS = "https://code.claude.com/docs/en/"
+
+# Pages that support the access recommendation, as (title, address).
+ACCESS_DOCS = (
+    ("Blocking reads outside the project",
+     DOCS + "settings-reference#permissions-blockreadsoutsideworkingdirectories"),
+    ("What is in the .claude folder", DOCS + "claude-directory"),
+    ("How Read and Edit rules work", DOCS + "permissions#read-and-edit"),
 )
 
 RESULTS = {"deny": "Denied", "ask": "Asks first", "allow": "Allowed"}
@@ -341,7 +352,7 @@ class RulesView(ttk.Frame):
                 text=row.path,
                 values=(row.action.title(), row.tool, row.rule, row.note),
                 tags=() if self.markers else (row.action,),
-                image=self.markers[row.action] if self.markers else ""
+                image=(self.markers or {}).get(row.action, "")
             )
             self.row_items[item] = row
 
@@ -373,7 +384,8 @@ class RulesView(ttk.Frame):
 
         def key(row):
             if self.sort_column == "action":
-                return RULE_TYPES.index(row.action), row.path.casefold()
+                order = (*RULE_TYPES, "setting")
+                return order.index(row.action), row.path.casefold()
 
             return (
                 getattr(row, self.sort_column).casefold(),
@@ -460,7 +472,7 @@ class ReviewDialog(tk.Toplevel):
 
     def __init__(
         self, parent, before, updated, path, label,
-        find_conflicts, describe, on_save
+        find_conflicts, find_blocked, recommend, describe, on_keep, on_save
     ):
         super().__init__(parent)
 
@@ -469,25 +481,34 @@ class ReviewDialog(tk.Toplevel):
         self.pending = updated
         self.label = label
         self.find_conflicts = find_conflicts
+        self.find_blocked = find_blocked
+        self.recommend = recommend
         self.describe = describe
+        self.on_keep = on_keep
         self.on_save = on_save
 
         self.conflicts = []
+
+        # Denials that stop Claude from using its own folder.
+        self.blocked = []
 
         # Stronger rules the user chose to remove, as (action, rule).
         self.removed_stronger = frozenset()
 
         self.message = tk.StringVar()
         self.explanation = tk.StringVar()
+        self.access_title = tk.StringVar()
+        self.access_text = tk.StringVar()
         self.count = tk.StringVar()
 
         self.title("Review permission changes")
-        self.geometry("920x680")
-        self.minsize(900, 560)
+        self.geometry("920x720")
+        self.minsize(900, 680)
         self.transient(parent)
 
         self.create_header(path)
         self.create_controls()
+        self.create_access_panel()
         self.create_conflict_panel()
 
         self.changes = ScrolledText(
@@ -558,6 +579,48 @@ class ReviewDialog(tk.Toplevel):
             self, textvariable=self.message, style="Ask.TLabel",
             wraplength=870, padding=(15, 0)
         ).pack(side="bottom", fill="x")
+
+    def create_access_panel(self):
+        self.access_panel = ttk.Frame(self, padding=(15, 0, 15, 10))
+
+        ttk.Label(
+            self.access_panel, textvariable=self.access_title,
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self.access_panel, textvariable=self.access_text, wraplength=870
+        ).pack(anchor="w", pady=(2, 6))
+
+        links = ttk.Frame(self.access_panel)
+        links.pack(anchor="w")
+
+        ttk.Label(
+            links, text="Claude Code docs:", style="Muted.TLabel"
+        ).pack(side="left")
+
+        self.doc_links = [
+            ttk.Button(
+                links, text=title, style="Link.TButton", cursor="hand2",
+                command=lambda url=url: webbrowser.open(url)
+            )
+            for title, url in ACCESS_DOCS
+        ]
+
+        for link in self.doc_links:
+            link.pack(side="left", padx=(8, 0))
+
+        self.access_buttons = ttk.Frame(self.access_panel)
+        self.accept_button = ttk.Button(
+            self.access_buttons, text="Use recommended access",
+            command=self.accept_recommended
+        )
+        self.accept_button.pack(side="left")
+        self.keep_button = ttk.Button(
+            self.access_buttons, text="Keep my rules",
+            command=self.keep_rules
+        )
+        self.keep_button.pack(side="left", padx=5)
 
     def create_conflict_panel(self):
         self.conflict_panel = ttk.Frame(self, padding=(15, 0, 15, 8))
@@ -646,6 +709,7 @@ class ReviewDialog(tk.Toplevel):
         else:
             self.conflict_panel.pack_forget()
 
+        self.update_access(changes)
         self.update_corrections()
         self.update_message(changes, problems)
 
@@ -654,15 +718,71 @@ class ReviewDialog(tk.Toplevel):
             if changes else "No changes left to save"
         )
         self.save_button.configure(
-            text="Save anyway" if self.conflicts else "Save changes",
+            text=(
+                "Save anyway" if self.conflicts or self.blocked
+                else "Save changes"
+            ),
             state="normal" if changes else "disabled"
         )
         self.undo_button.state([
             "disabled" if self.pending == self.requested else "!disabled"
         ])
 
+    def update_access(self, changes):
+        """Warn about blocked files, or explain the recommendation."""
+
+        self.blocked = self.find_blocked(self.pending)
+
+        if self.blocked:
+            self.access_title.set("Claude needs files that these rules block")
+            self.access_text.set("\n".join(
+                f"{self.text_for(self.label, 'deny', rule)}  stops: "
+                f"{', '.join(needs)}"
+                for rule, needs in self.blocked
+            ) + (
+                "\nAn allow rule cannot make an exception. The recommended "
+                "access replaces these rules: Claude's file tools can read "
+                "only the project and the files Claude Code needs. Your "
+                "login, account details and SSH keys stay denied."
+            ))
+            self.access_buttons.pack(anchor="w", pady=(8, 0))
+        elif ("+", "setting", BLOCK_READS) in changes:
+            self.access_title.set("Recommended Claude access")
+            self.access_text.set(
+                "Claude's file tools can read only the project and the files "
+                "Claude Code needs, on every drive. To open another folder, "
+                "list it under additionalDirectories; allow rules cannot. "
+                "Shell commands are not fully covered. Needs Claude Code "
+                "2.1.257 or later."
+            )
+            self.access_buttons.pack_forget()
+        else:
+            self.access_panel.pack_forget()
+            return
+
+        self.access_panel.pack(fill="x", after=self.header)
+
+    def accept_recommended(self):
+        self.pending = self.recommend(
+            self.pending, [rule for rule, _ in self.blocked]
+        )
+        self.refresh()
+
+    def keep_rules(self):
+        self.on_keep({rule for rule, _ in self.blocked})
+        self.refresh()
+
     def update_message(self, changes, problems):
         lines = list(problems)
+
+        if ("+", "setting", BLOCK_READS) in changes and any(
+            sign == "-" and action == "deny" for sign, action, _ in changes
+        ):
+            lines.append(
+                "Removing these denials gives Claude more access than before: "
+                "edits and shell commands there follow its permission mode "
+                "again."
+            )
 
         # Removing a rule that was never saved does not add access.
         if any(

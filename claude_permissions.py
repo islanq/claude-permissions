@@ -12,16 +12,21 @@ from tkinter import ttk, filedialog, messagebox
 import claude_theme
 
 from claude_rules import (
+    BLOCK_READS,
+    OTHER,
     RULE_TYPES,
     Source,
     absolute_location,
     apply_changes,
+    blocked_needs,
+    blocks_reads,
     check_literal,
     describe_rule,
     diff_rules,
     find_conflicts,
     folder_access,
     parse_manual_path,
+    recommended_access,
     remove_rules,
     user_folder,
 )
@@ -107,6 +112,20 @@ allow cannot override a global or shared deny.
 
 When you save, rules that would have no effect are
 listed with ways to correct them.
+
+CLAUDE'S OWN FOLDER
+
+Claude reads skills, memory, plans and saved results
+from .claude in your user folder. Denying the whole
+drive or home folder blocks them, and an allow rule
+cannot make an exception.
+
+Permissions > Apply recommended Claude access...
+    Replaces such rules in the global settings with
+    one setting that limits file reads to the project
+    and the files Claude Code needs. You can review
+    the changes before saving, and remove the setting
+    later under Current permissions.
 
 SCOPE
 
@@ -238,6 +257,9 @@ class PermissionManager(tk.Tk):
         self.manual = {}
         self.manual_root = None
 
+        # Denials the user chose to keep despite the access warning.
+        self.kept_rules = set()
+
         self.location = tk.StringVar(
             value="Select a project directory to begin."
         )
@@ -305,7 +327,9 @@ class PermissionManager(tk.Tk):
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.destroy)
 
-        permissions = self.add_menu(bar, "Permissions")
+        permissions = self.permissions_menu = self.add_menu(
+            bar, "Permissions"
+        )
         permissions.add_command(
             label="Current permissions",
             command=lambda: self.tabs.select(1)
@@ -317,6 +341,11 @@ class PermissionManager(tk.Tk):
         permissions.add_command(
             label="View settings JSON",
             command=self.view_json
+        )
+        permissions.add_separator()
+        permissions.add_command(
+            label="Apply recommended Claude access...",
+            command=self.apply_recommended_access
         )
 
         view = self.add_menu(bar, "View")
@@ -831,6 +860,17 @@ class PermissionManager(tk.Tk):
             self.is_folder(path)
         )
 
+        # Every path is inside the project unless it was added by hand.
+        outside = self.global_mode or not path.is_relative_to(self.project)
+
+        if outside and any(
+            source.permissions.get(BLOCK_READS) is True for source in sources
+        ):
+            problems.append(
+                "Claude's file tools cannot read outside the project, even "
+                "with an allow rule."
+            )
+
         self.folder_summary.show(
             path,
             access,
@@ -1001,6 +1041,52 @@ class PermissionManager(tk.Tk):
 
         return [c for c in conflicts if key(c) not in existing], problems
 
+    def blocked_needs(self, data):
+        """List denials in the open file that block Claude's own files."""
+
+        return [
+            blocked
+            for source in self.load_sources(data)[0]
+            if source.label == self.active_label()
+            for blocked in blocked_needs(
+                source,
+                Path.home(),
+                None if self.global_mode else self.project,
+                user_folder()
+            )
+        ]
+
+    def new_blocked_needs(self, data):
+        """Leave out rules that the user already chose to keep."""
+
+        return [
+            (rule, needs) for rule, needs in self.blocked_needs(data)
+            if rule not in self.kept_rules
+        ]
+
+    def recommend_access(self, data, blocking):
+        return recommended_access(data, blocking, Path.home(), user_folder())
+
+    def apply_recommended_access(self):
+        """Offer the recommended access for the global settings."""
+
+        if not self.global_mode:
+            self.load_system()
+
+        if self.settings_path is None:
+            return
+
+        try:
+            updated = self.recommend_access(
+                self.data,
+                [rule for rule, _ in self.blocked_needs(self.data)]
+            )
+        except ValueError as error:
+            messagebox.showerror("Cannot apply access", str(error))
+            return
+
+        self.confirm_save(updated)
+
     def describe(self, label, rule):
         """Describe a rule from the settings file with this label."""
 
@@ -1036,6 +1122,13 @@ class PermissionManager(tk.Tk):
             for action in RULE_TYPES
             for rule in permissions.get(action, [])
         ]
+
+        if blocks_reads(self.data):
+            rows.append(RuleRow(
+                "setting", BLOCK_READS, "", "Read", OTHER,
+                "Blocked outside the project"
+            ))
+
         self.rules.set_rows(rows)
         self.unused_button.state(["!disabled" if notes else "disabled"])
 
@@ -1050,6 +1143,22 @@ class PermissionManager(tk.Tk):
             f"{self.settings_path}\n"
             f"Configured mode: {mode}       "
             + "     |     ".join(counts)
+            + self.blocked_summary()
+        )
+
+    def blocked_summary(self):
+        blocked = {
+            name for _, needs in self.blocked_needs(self.data)
+            for name in needs
+        }
+
+        if not blocked:
+            return ""
+
+        return (
+            f"\nThese rules stop Claude from using its "
+            f"{', '.join(sorted(blocked))}. See Permissions > Apply "
+            "recommended Claude access."
         )
 
     def group_title(self, group):
@@ -1240,17 +1349,9 @@ class PermissionManager(tk.Tk):
             )
             return
 
-        updated = json.loads(json.dumps(self.data))
-        permissions = updated["permissions"]
-
-        for row in selected:
-            permissions[row.action] = [
-                existing
-                for existing in permissions[row.action]
-                if existing != row.rule
-            ]
-
-        self.confirm_save(updated)
+        self.confirm_save(remove_rules(
+            self.data, {(row.action, row.rule) for row in selected}
+        ))
 
     def confirm_save(self, updated):
         if updated == self.data:
@@ -1274,7 +1375,10 @@ class PermissionManager(tk.Tk):
             path=self.settings_path,
             label=self.active_label(),
             find_conflicts=self.new_conflicts,
+            find_blocked=self.new_blocked_needs,
+            recommend=self.recommend_access,
             describe=self.describe,
+            on_keep=self.kept_rules.update,
             on_save=self.save_reviewed
         )
         claude_theme.style_widgets(self.review, self.palette)

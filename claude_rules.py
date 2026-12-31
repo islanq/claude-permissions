@@ -12,6 +12,21 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 # Strongest first: Claude Code checks deny, then ask, then allow.
 RULE_TYPES = ("deny", "ask", "allow")
 
+# Refuses file reads outside the project, except files Claude Code needs.
+BLOCK_READS = "blockReadsOutsideWorkingDirectories"
+
+# What Claude opens in its own folder with its file tools, as
+# (name, tools, paths). Settings and skills themselves load without rules.
+CLAUDE_NEEDS = (
+    ("skills and other instructions", ("Read",), (
+        "skills/*", "agents/*", "commands/*", "rules/*", "plugins/*",
+        "CLAUDE.md"
+    )),
+    ("memory", ("Read", "Edit"), ("projects/*/memory/*",)),
+    ("plans", ("Read", "Edit"), ("plans/*",)),
+    ("saved tool results", ("Read",), ("projects/*/*/tool-results/*",)),
+)
+
 # Characters with special meaning in patterns. Parentheses are literal.
 SPECIAL_CHARACTERS = "*?[]!\\\r\n"
 
@@ -79,7 +94,10 @@ def apply_changes(data, changes):
 
 
 def remove_rules(data, rules):
-    """Return a copy of the settings without some (action, rule) pairs."""
+    """Return a copy of the settings without some (action, rule) pairs.
+
+    ("setting", name) removes a permission setting instead of a rule.
+    """
 
     updated = copy.deepcopy(data)
     permissions = updated.get("permissions", {})
@@ -89,6 +107,10 @@ def remove_rules(data, rules):
             permissions[key] = [
                 rule for rule in permissions[key] if (key, rule) not in rules
             ]
+
+    for action, name in rules:
+        if action == "setting":
+            permissions.pop(name, None)
 
     return updated
 
@@ -105,7 +127,71 @@ def diff_rules(before, after):
         changes += [("-", key, rule) for rule in sorted(old - new)]
         changes += [("+", key, rule) for rule in sorted(new - old)]
 
+    old, new = blocks_reads(before), blocks_reads(after)
+
+    if old != new:
+        changes.append(("+" if new else "-", "setting", BLOCK_READS))
+
     return changes
+
+
+def blocks_reads(data):
+    return data.get("permissions", {}).get(BLOCK_READS) is True
+
+
+def blocked_needs(source, home, cwd, folder):
+    """List denials that stop Claude from using its own folder.
+
+    Returns (rule, names of what stops working). Rules that cover only
+    part of a need, such as a single skill, are left alone.
+    """
+
+    blocked = []
+
+    for rule in source.permissions.get("deny", []):
+        parsed = _parse(rule, source.base, home, cwd)
+
+        if not parsed:
+            continue
+
+        tool, pattern = parsed
+        needs = [
+            name for name, tools, paths in CLAUDE_NEEDS
+            if tool in tools and any(
+                _covers(pattern, _fold(_segments(folder) + path.split("/")))
+                for path in paths
+            )
+        ]
+
+        if needs:
+            blocked.append((rule, needs))
+
+    return blocked
+
+
+def recommended_access(data, blocking, home, folder):
+    """Replace blocking denials with a setting that spares Claude's files.
+
+    The login, account details and SSH keys stay denied by name.
+    """
+
+    if folder == home / ".claude":
+        private = ["~/.claude/.credentials.json", "~/.claude.json"]
+    else:
+        location = absolute_location(folder)
+        private = [f"{location}/.credentials.json", f"{location}/.claude.json"]
+
+    updated = remove_rules(data, {("deny", rule) for rule in blocking})
+    denied = updated.get("permissions", {}).get("deny", [])
+
+    updated = apply_changes(updated, [
+        ("deny", rule)
+        for rule in (f"Read({path})" for path in (*private, "~/.ssh/**"))
+        if rule not in denied
+    ])
+    updated.setdefault("permissions", {})[BLOCK_READS] = True
+
+    return updated
 
 
 def find_conflicts(sources, home, cwd):
@@ -176,16 +262,22 @@ def _parse(rule, base, home, cwd):
         if "/" not in pattern:
             start.append("**")
 
-    path = start + [part for part in rest.split("/") if part]
-
-    if os.name == "nt":
-        path = [part.casefold() for part in path]
+    path = _fold(start + [part for part in rest.split("/") if part])
 
     # Matching a folder covers its contents, so a final * and ** are equal.
     if path and path[-1] == "**":
         path[-1] = "*"
 
     return tool, path or ["*"]
+
+
+def _fold(segments):
+    """Ignore case where the file system does."""
+
+    if os.name == "nt":
+        return [part.casefold() for part in segments]
+
+    return segments
 
 
 def _segments(path):
@@ -241,10 +333,7 @@ def _reaches_into(pattern, folder):
 def folder_access(sources, home, cwd, path, is_folder):
     """Summarize which rules decide access to a path."""
 
-    segments = _segments(path)
-
-    if os.name == "nt":
-        segments = [part.casefold() for part in segments]
+    segments = _fold(_segments(path))
 
     # Asking about a folder means asking about everything in it.
     target = segments + ["*"] if is_folder else segments

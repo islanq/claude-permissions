@@ -161,6 +161,23 @@ def apply_theme(root, palette):
     style.configure("Treeview", rowheight=25)
     style.configure("Title.TLabel", font=(UI_FONT, 16, "bold"))
     style.configure("Heading.TLabel", font=(UI_FONT, 10, "bold"))
+
+    # A button, so that links also work from the keyboard.
+    style.layout("Link.TButton", [("Button.focus", {"children": [
+        ("Button.label", {"sticky": "nswe"})
+    ]})])
+    style.configure(
+        "Link.TButton", font=(UI_FONT, 9, "underline"), padding=0, width=-1,
+        foreground=palette["accent"]
+    )
+    style.map("Link.TButton", foreground=[("active", palette["text"])])
+
+    if not native:
+        style.configure("Link.TButton", background=palette["window"])
+        style.map(
+            "Link.TButton", background=[("active", palette["window"])]
+        )
+
     style.configure("Line.TFrame", background=palette["border"])
     style.configure("Muted.TLabel", foreground=palette["muted"])
     style.configure("Accent.TLabel", foreground=palette["accent"])
