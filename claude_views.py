@@ -9,6 +9,10 @@ from collections import namedtuple
 from pathlib import Path
 from tkinter import font, ttk
 
+from claude_patterns import (
+    ExampleSearch, PatternError, describe, has_wildcard, made_up_examples,
+    read_path, widen
+)
 from claude_rules import (
     ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES, SETTINGS_GROUP,
     describe_rule, diff_rules, is_setting, keep_original, list_changes,
@@ -1280,19 +1284,64 @@ class ReviewDialog(tk.Toplevel):
             self.destroy()
 
 
-class ManualEntryDialog(tk.Toplevel):
-    """Asks for a path that is not connected or not listed."""
+def describe_examples(path, search, limit=5):
+    """List what a typed path covers now, or could cover."""
 
-    def __init__(self, parent, on_add, browse):
+    found = [str(place) + (os.sep if folder else "")
+             for place, folder in search.found]
+
+    if not has_wildcard(path):
+        return "" if found else (
+            "Nothing is there right now. The rule applies once it exists."
+        )
+
+    def listed(paths):
+        return "".join(f"\n    {shorten(str(place), 84)}" for place in paths)
+
+    if found:
+        number = count_of(len(found), "item")
+        more = len(found) - limit
+        return (
+            "Right now, your changes would apply to "
+            f"{'' if search.complete else 'at least '}{number}:"
+            + listed(found[:limit])
+            + (f"\n    and {more} more" if more > 0 else "")
+        )
+
+    matching, others = made_up_examples(path)
+    return (
+        ("Nothing matches right now." if search.complete else
+         "Nothing was found in a short search.")
+        + " For example, your changes would apply to:" + listed(matching)
+        + ("\nThey would not apply to:" + listed(others) if others else "")
+    )
+
+
+class ManualEntryDialog(tk.Toplevel):
+    """Asks for a path, and explains what it covers while the user types."""
+
+    # Of the part that explains the path.
+    WIDTH = 560
+    HEIGHT = 200
+
+    def __init__(self, parent, on_add, browse, project=None):
         """browse(dialog, on_choose) lets the user choose existing paths."""
 
         super().__init__(parent)
 
         self.on_add = on_add
         self.browse = browse
-        self.path = tk.StringVar()
-        self.kind = tk.StringVar(value="folder")
-        self.error = tk.StringVar()
+        self.project = project
+        self.path = tk.StringVar(self)
+        self.kind = tk.StringVar(self, "folder")
+        self.kind_chosen = False
+        self.error = tk.StringVar(self)
+        self.meaning = tk.StringVar(self)
+        self.examples = tk.StringVar(self)
+        self.fix = None
+        self.shown = None           # The explained (path, is a folder).
+        self.search = None
+        self.timer = None
 
         self.title("Add path")
         self.resizable(False, False)
@@ -1310,6 +1359,8 @@ class ManualEntryDialog(tk.Toplevel):
             text=(
                 f"Type the full path, for example {EXAMPLE_PATHS}. "
                 "It does not need to be connected.\n"
+                "* stands for any text in one name, and ** for any number of "
+                "folders.\n"
                 "Or browse to choose several files and folders at once."
             ),
             style="Muted.TLabel"
@@ -1329,15 +1380,17 @@ class ManualEntryDialog(tk.Toplevel):
 
         kinds = ttk.Frame(body)
         kinds.pack(anchor="w", pady=10)
+        self.kind_buttons = []
 
         for text, value in (("Drive or folder", "folder"), ("File", "file")):
-            ttk.Radiobutton(
-                kinds, text=text, variable=self.kind, value=value
-            ).pack(side="left", padx=(0, 14))
+            button = ttk.Radiobutton(
+                kinds, text=text, variable=self.kind, value=value,
+                command=self.choose_kind
+            )
+            button.pack(side="left", padx=(0, 14))
+            self.kind_buttons.append(button)
 
-        ttk.Label(
-            body, textvariable=self.error, style="Deny.TLabel", wraplength=440
-        ).pack(anchor="w")
+        self.create_answer(body)
 
         buttons = ttk.Frame(body)
         buttons.pack(anchor="e", pady=(12, 0))
@@ -1345,18 +1398,195 @@ class ManualEntryDialog(tk.Toplevel):
         ttk.Button(
             buttons, text="Cancel", command=self.destroy
         ).pack(side="left", padx=8)
-        primary_button(
-            buttons, text="Add", command=self.add
-        ).pack(side="left")
+        self.add_button = primary_button(buttons, text="Add", command=self.add)
+        self.add_button.pack(side="left")
 
+        self.path.trace_add("write", self.wait_to_check)
         self.bind("<Return>", lambda event: self.add())
         self.bind("<Escape>", lambda event: self.destroy())
+        self.check()
         make_modal(self)
         entry.focus_set()
 
-    def add(self):
+    def create_answer(self, body):
+        """Make the place that says what the typed path means."""
+
+        answer = ttk.Frame(body)
+        answer.pack(fill="x")
+
+        # Keep the size, so that the buttons stay in place while typing.
+        answer.columnconfigure(1, minsize=self.WIDTH)
+        ttk.Frame(answer, height=self.HEIGHT).grid(
+            row=0, column=0, rowspan=5, sticky="ns"
+        )
+        answer.rowconfigure(4, weight=1)
+
+        def label(row, variable, style):
+            made = ttk.Label(
+                answer, textvariable=variable, style=style,
+                wraplength=self.WIDTH, justify="left"
+            )
+
+            def show(*_):
+                if variable.get():
+                    made.grid(row=row, column=1, sticky="nw", pady=(0, 8))
+                else:
+                    made.grid_remove()
+
+            variable.trace_add("write", show)
+
+        label(0, self.error, "Deny.TLabel")
+        label(1, self.meaning, "TLabel")
+        label(3, self.examples, "Muted.TLabel")
+
+        self.fix_row = ttk.Frame(answer)
+        self.fix_label = ttk.Label(self.fix_row, style="Muted.TLabel")
+        self.fix_label.pack(anchor="w")
+        self.fix_button = ttk.Button(
+            self.fix_row, style="Link.TButton", command=self.use_fix
+        )
+        self.fix_button.pack(anchor="w")
+
+    def wait_to_check(self, *_):
+        """Check soon, but not after every single key."""
+
+        if self.timer:
+            self.after_cancel(self.timer)
+
+        self.timer = self.after(250, self.check)
+
+    def choose_kind(self):
+        self.kind_chosen = True
+        self.check()
+
+    def read(self):
+        return read_path(
+            self.path.get(), self.kind.get() == "folder", Path.home(),
+            self.project
+        )
+
+    def check(self):
+        """Say what is wrong with the typed path, or what it covers."""
+
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+
+        self.stop_search()
+        self.error.set("")
+        self.meaning.set("")
+        self.examples.set("")
+        self.offer(None)
+        self.add_button.configure(state="disabled")
+
+        if not self.path.get().strip():
+            return
+
         try:
-            self.on_add(self.path.get(), self.kind.get() == "folder")
+            path, folder = self.read()
+        except PatternError as error:
+            self.error.set(f"This path does not work yet. {error}")
+            self.offer(error.correction, "Did you mean:")
+            return
+
+        path = Path(path)
+
+        if not self.kind_chosen and not has_wildcard(path.name):
+            # A guess, until the search below finds the real thing.
+            name = path.name.lower()
+            folder = folder and not path.suffix and not name.startswith(".env")
+
+            if re.search(r"\*\*[\\/]*$", self.path.get().strip()):
+                folder = True
+
+        self.add_button.configure(state="normal")
+        self.explain(path, folder)
+
+        self.search = ExampleSearch(
+            path, folder if self.kind_chosen else None
+        )
+        self.search.start()
+        self.examples.set("Looking for examples...")
+        self.timer = self.after(30, self.show_examples, path, folder)
+
+    def explain(self, path, folder):
+        self.shown = path, folder
+        self.kind.set("folder" if folder else "file")
+        self.meaning.set(describe(path, folder))
+        self.offer(
+            widen(path),
+            "To cover any depth, did you mean:"
+        )
+
+    def offer(self, correction, text=""):
+        """Show a path that the user can take over with a click."""
+
+        self.fix = correction and str(correction)
+
+        if not self.fix:
+            self.fix_row.grid_remove()
+            return
+
+        self.fix_label.configure(text=text)
+        self.fix_button.configure(text=shorten(self.fix, 90))
+        self.fix_row.grid(row=2, column=1, sticky="nw", pady=(0, 8))
+
+    def use_fix(self):
+        self.path.set(self.fix)
+        self.check()
+
+    def show_examples(self, path, folder):
+        """Wait for the search, then show what it found."""
+
+        self.timer = None
+
+        if self.search.is_alive():
+            self.timer = self.after(30, self.show_examples, path, folder)
+            return
+
+        search, self.search = self.search, None
+
+        if search.found and not self.kind_chosen \
+                and not has_wildcard(path.name) \
+                and search.found[0][1] != folder \
+                and not (folder and self.path.get().rstrip().endswith("**")):
+            folder = search.found[0][1]
+            self.explain(path, folder)
+
+        self.examples.set(describe_examples(path, search))
+
+    def stop_search(self):
+        if self.search:
+            self.search.stop()
+            self.search = None
+
+    def destroy(self):
+        self.stop_search()
+
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+
+        super().destroy()
+
+    def add(self):
+        # The user may press Enter before the last change was checked.
+        if self.timer and not self.search:
+            self.check()
+
+        if str(self.add_button.cget("state")) == "disabled":
+            return
+
+        # Give the search a moment to see whether this is a file or folder.
+        if self.search:
+            self.search.join(0.5)
+
+            if not self.search.is_alive():
+                self.after_cancel(self.timer)
+                self.show_examples(*self.shown)
+
+        try:
+            self.on_add(self.path.get(), self.kind.get() == "folder", True)
         except ValueError as error:
             self.error.set(str(error))
         else:

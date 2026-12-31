@@ -69,6 +69,7 @@ Save it in the scratchpad or temporary folder, not in the project.
 ```
 
 - **Add** to `allow`, `ask` or `additionalDirectories`. It is saved in this project's personal settings, so it applies only here and only to this user.
+- **No `.claude/settings.local.json` yet?** That is no obstacle and no reason to stop. `ask` creates the file, and the `.claude` folder if needed, once the user allows something. `explain` shows this as `creates_file`. Don't create the file yourself, not even an empty one, and don't use the shared `.claude/settings.json` instead.
 - **Remove** from `deny` or `ask`, with the `scope` that `why` showed: `Global`, `Shared` or `Personal`. The value must be exactly the rule as written.
 - To make a blocked place ask first, remove it from `deny` and add it to `ask`. Prefer this to a plain removal for anything sensitive.
 - At most ten changes, each with a true, specific reason in plain words. The user reads it as the agent's words.
@@ -122,6 +123,8 @@ Until then: <what the agent can do without it, and where to continue>
 A refusal is final for this task. The agent must not reach the same goal another way, for example with a script, a copy or a different tool.
 
 ## 7. Tell the user
+
+If `created` names a file, say that it is new. In a git repository, also run `git check-ignore .claude/settings.local.json` in the project folder. No output means that git could commit these personal rules: tell the user, and offer to add the file to `.gitignore`.
 
 In a few lines: what was saved and where, that they should restart Claude fully when the running work allows it, and what the agent does until then. To undo a change, they open Claude Permission Manager, choose the scope, select the rule under **Current permissions** and click **Remove selected rules**. A copy of the earlier settings is kept too.
 

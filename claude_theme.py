@@ -203,6 +203,13 @@ def apply_theme(root, palette):
             f"{action.title()}.TLabel", foreground=palette[action]
         )
 
+    # Whether Claude uses the settings, below the app's name.
+    for name in ("deny", "ask", "allow", "muted"):
+        style.configure(
+            f"{name.title()}Status.TLabel", foreground=palette[name],
+            font=(UI_FONT, 10, "bold")
+        )
+
     style_widgets(root, palette)
 
 

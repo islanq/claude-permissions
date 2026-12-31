@@ -684,8 +684,11 @@ def folder_access(sources, home, cwd, path, is_folder):
     return Access(deciding["Read"], deciding["Edit"], inside, related)
 
 
-def absolute_location(path):
-    """Return the absolute rule path for a file, folder or drive."""
+def absolute_location(path, wildcards=False):
+    """Return the absolute rule path for a file, folder or drive.
+
+    With wildcards, the user typed * and ? to stand for other text.
+    """
 
     if isinstance(path, PureWindowsPath):
         drive = path.drive
@@ -697,7 +700,8 @@ def absolute_location(path):
     else:
         root = "/"
 
-    relative = check_literal("/".join(path.parts[1:]))
+    relative = "/".join(path.parts[1:])
+    check_literal(re.sub(r"[*?]", "", relative) if wildcards else relative)
 
     return f"{root}/{relative}" if relative else root
 

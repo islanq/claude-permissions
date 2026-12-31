@@ -278,6 +278,26 @@ class Decisions(BrokerTestCase):
             claude_running.read_save(folder).time, time.time(), delta=5
         )
 
+    def test_creates_missing_personal_settings(self):
+        path = self.root / ".claude" / "settings.local.json"
+        self.assertFalse(path.parent.exists())
+
+        # Nothing is created before the user agrees.
+        self.explain(add("Bash(npm test)"))
+        self.assertTrue(self.result["changes"][0]["creates_file"])
+        self.ask([], add("Bash(npm test)"))
+        self.assertFalse(path.parent.exists())
+
+        self.assertEqual(self.ask([0], add("Bash(npm test)")), 0)
+        self.assertEqual(self.personal(), {
+            "permissions": {"allow": ["Bash(npm test)"]}
+        })
+        self.assertEqual(self.result["created"], [str(path)])
+        self.assertFalse((path.parent / "settings.json").exists())
+
+        self.ask([0], add("Bash(npm run build)"))
+        self.assertEqual(self.result["created"], [])
+
     def test_removes_only_the_named_rule(self):
         self.settings("Global", {"deny": ["Read(//**/.env)", "Read(~/x)"]})
         self.settings("Shared", {"deny": ["Read(//**/.env)"]})
@@ -393,7 +413,12 @@ class Window(BrokerTestCase):
 
     def test_no_answer_in_time(self):
         window = self.open(add("Edit(/src/**)"), wait=0.2)
-        window.root.mainloop()
+
+        # On a busy computer, it may have closed before this point.
+        if window.root:
+            window.root.mainloop()
+
+        self.assertIsNone(window.root)
         self.assertIsNone(window.answer)
 
     def test_shows_the_agents_words_as_its_own(self):

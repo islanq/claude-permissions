@@ -16,7 +16,7 @@ from tkinter import ttk, filedialog, messagebox
 import claude_theme
 
 from claude_dialogs import (
-    GeneralSettingsDialog, HelpView, HelpWindow, RestartDialog
+    GeneralSettingsDialog, HelpView, HelpWindow, RestartDialog, short_time
 )
 from claude_export import (
     build_summary, previous_state, read_summary, snapshot
@@ -25,6 +25,7 @@ from claude_help import DOCS_MENU, TOPICS
 from claude_import import check_locations, merge_import, read_import
 from claude_menus import MenuBar
 from claude_picker import PathPicker
+from claude_patterns import has_wildcard, read_path
 from claude_rules import (
     BLOCK_READS,
     DIRECTORIES,
@@ -52,7 +53,7 @@ from claude_rules import (
 )
 from claude_running import (
     IN_USE, LIKELY, NEEDS_RESTART, NOT_RUNNING, NOT_SAVED, check_saves,
-    is_desktop, read_save, record_save, restart_desktop, running_claude,
+    is_desktop, last_change, record_save, restart_desktop, running_claude,
     started_by
 )
 from claude_settings import (
@@ -90,7 +91,15 @@ RECORDS_INTRO = (
     "rules."
 )
 
-# Whether Claude uses the saved settings, for the status bar.
+# Whether Claude uses the settings: in short with a style, for the top of the
+# window, and as a sentence.
+APPLIED = {
+    NOT_SAVED: ("No settings yet", "Muted"),
+    NOT_RUNNING: ("Applies when Claude starts", "Muted"),
+    IN_USE: ("Settings applied", "Allow"),
+    LIKELY: ("Probably applied", "Ask"),
+    NEEDS_RESTART: ("Restart needed", "Deny"),
+}
 USAGE = {
     NOT_SAVED: "",
     NOT_RUNNING: "Claude is not running. Changes apply when it starts.",
@@ -423,8 +432,25 @@ class PermissionManager(tk.Tk):
         header = ttk.Frame(self, padding=15)
         header.pack(fill="x")
 
+        # Two rows, so that a long project name leaves the second one alone.
+        # The right side is packed first, so it is never cut off.
         title = ttk.Frame(header)
         title.pack(fill="x")
+        details = ttk.Frame(header)
+        details.pack(fill="x")
+
+        self.context_labels = [
+            ttk.Label(
+                title, textvariable=self.context, style="Context.TLabel"
+            ),
+            ttk.Label(
+                details, textvariable=self.context_details,
+                style="Muted.TLabel"
+            )
+        ]
+
+        for label in self.context_labels:
+            label.pack(side="right")
 
         self.title_label = ttk.Label(
             title,
@@ -432,22 +458,7 @@ class PermissionManager(tk.Tk):
             style="Title.TLabel"
         )
         self.title_label.pack(side="left", anchor="n")
-
-        context = ttk.Frame(title)
-        context.pack(side="right")
-
-        self.context_labels = [
-            ttk.Label(
-                context, textvariable=self.context, style="Context.TLabel"
-            ),
-            ttk.Label(
-                context, textvariable=self.context_details,
-                style="Muted.TLabel"
-            )
-        ]
-
-        for label in self.context_labels:
-            label.pack(anchor="e")
+        self.create_applied(details)
 
         toolbar = ttk.Frame(header)
         toolbar.pack(fill="x", pady=(12, 0))
@@ -458,15 +469,6 @@ class PermissionManager(tk.Tk):
         self.status_bar = ttk.Frame(self, padding=(15, 7))
         self.status_bar.pack(side="bottom", fill="x")
 
-        # The right side is packed first, so a long path never hides it.
-        self.restart_button = ttk.Button(
-            self.status_bar, text="Restart...", style="Link.TButton",
-            command=self.remind_restart
-        )
-        self.usage_label = ttk.Label(
-            self.status_bar, textvariable=self.usage, style="Muted.TLabel"
-        )
-        self.usage_label.pack(side="right", padx=(15, 0))
         ttk.Label(self.status_bar, textvariable=self.status).pack(side="left")
         ttk.Frame(self, height=1, style="Line.TFrame").pack(
             side="bottom", fill="x"
@@ -495,15 +497,53 @@ class PermissionManager(tk.Tk):
 
     # Whether Claude uses the saved settings
 
+    def create_applied(self, parent):
+        """Make the line that says whether Claude uses the settings."""
+
+        row = ttk.Frame(parent)
+        row.pack(side="left")
+
+        self.applied_label = ttk.Label(row)
+        self.applied_label.pack(side="left")
+        self.times_label = ttk.Label(row, style="Muted.TLabel")
+        self.times_label.pack(side="left", padx=(8, 0))
+        self.restart_button = ttk.Button(
+            row, text="Restart...", style="Link.TButton",
+            command=self.remind_restart
+        )
+
+    def show_applied(self, saves):
+        text, style = APPLIED[self.usage_result]
+        self.applied_label.configure(
+            text=text if self.project else "", style=f"{style}Status.TLabel"
+        )
+        times = []
+
+        if saves:
+            newest = max(save.time for save in saves)
+            times.append(f"Changed {short_time(newest)}")
+
+        if self.programs:
+            # The one that has been running longest decides.
+            oldest = min(program.started for program in self.programs)
+            times.append(f"Claude started {short_time(oldest)}")
+
+        self.times_label.configure(text="   •   ".join(times))
+
     def saves(self):
+        """List when each settings file that applies here last changed."""
+
         found = (
-            read_save(backup_folder(path))
+            last_change(path, backup_folder(path))
             for _, path, _ in self.settings_files()
         )
         return [save for save in found if save]
 
     def update_usage(self):
-        """Compare the last save with the start of running Claude programs."""
+        """Compare the last change with the start of running Claude programs.
+
+        Returns whether to remind the user of a restart.
+        """
 
         saves = self.saves() if self.project else []
         self.programs = running_claude() if saves else []
@@ -512,14 +552,11 @@ class PermissionManager(tk.Tk):
 
         waiting = self.usage_result in (LIKELY, NEEDS_RESTART)
         remind = waiting and self.restart_reminder.get() == "On"
-        self.usage_label.configure(
-            style="Ask.TLabel" if remind else "Muted.TLabel"
-        )
+        self.show_applied(saves)
 
-        # Before the label, so that it stays at the right edge.
         if remind:
             self.restart_button.pack(
-                side="right", padx=(10, 0), before=self.usage_label
+                side="left", padx=(8, 0), before=self.times_label
             )
         else:
             self.restart_button.pack_forget()
@@ -966,7 +1003,8 @@ class PermissionManager(tk.Tk):
 
     def open_manual_dialog(self):
         dialog = ManualEntryDialog(
-            self, self.add_manual_path, self.open_picker
+            self, self.add_manual_path, self.open_picker,
+            None if self.global_mode else self.project
         )
         claude_theme.style_widgets(dialog, self.palette)
 
@@ -988,10 +1026,18 @@ class PermissionManager(tk.Tk):
         )
         claude_theme.style_widgets(picker, self.palette)
 
-    def add_manual_path(self, text, folder=True):
-        """Add a typed path to the tree and check it."""
+    def add_manual_path(self, text, folder=True, wildcards=False):
+        """Add a typed path to the tree and check it.
 
-        path = Path(parse_manual_path(text))
+        Without wildcards, a name with * or ? is refused, not a pattern.
+        """
+
+        if wildcards:
+            path, folder = read_path(text, folder, Path.home(), self.project)
+        else:
+            path = parse_manual_path(text)
+
+        path = Path(path)
         known = path in self.manual
         self.manual[path] = folder
 
@@ -1036,8 +1082,9 @@ class PermissionManager(tk.Tk):
 
     def insert_manual(self, path):
         if self.manual_root is None:
+            # Below the project or drives, above places outside the project.
             self.manual_root = self.tree.insert(
-                "", "end", text="Added paths", open=True
+                "", 1, text="Added paths", open=True
             )
 
         return self.insert_path(self.manual_root, path, str(path))
@@ -1094,7 +1141,6 @@ class PermissionManager(tk.Tk):
             self.is_folder(path)
         )
 
-        # Every path is inside the project unless it was added by hand.
         outside = self.global_mode or not path.is_relative_to(self.project)
 
         if outside and any(
@@ -1756,10 +1802,12 @@ class PermissionManager(tk.Tk):
         # That file is also the shared one if the project is the home folder.
         added = path in self.manual
 
-        if self.active_label() == "Global" or (
-            added and not path.is_relative_to(self.project)
-        ):
-            return absolute_location(path)
+        if self.active_label() == "Global" \
+                or not path.is_relative_to(self.project):
+            return absolute_location(path, added)
+
+        if added and has_wildcard(path):
+            return f"/{path.relative_to(self.project).as_posix()}"
 
         # Added paths may not exist yet.
         if is_link(path) or path.resolve(strict=not added) != path:
@@ -1781,6 +1829,13 @@ class PermissionManager(tk.Tk):
         # "folder/*" also matches subfolders and everything in them,
         # so files directly inside the folder are listed one by one.
         patterns = []
+
+        if has_wildcard(path):
+            raise ValueError(
+                f"The files directly inside {path} cannot be listed, because "
+                "it stands for several folders.\nInclude subfolders to cover "
+                "everything in them."
+            )
 
         try:
             entries = sorted(path.iterdir())

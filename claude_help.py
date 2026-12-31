@@ -138,6 +138,7 @@ TOPICS = (
 Claude Code picks up most changes while it runs. [[reload]]
 
 # One file, or something that is not listed
+With a project open, your user folder and drives are at the bottom of the list, under "Outside this project". You can check places there and in the project together. The rules apply only while Claude works in this project. In the Shared scope, other people get them too, although their folders may be elsewhere.
 "Choose files..." picks single files. "Add path..." takes a typed path, even for a drive that is not connected. Its "Browse..." button lets you check several files and folders at once. All of these add the paths under "Added paths" and check them. Entries last until you close the app; rules you save from them are permanent.
 
 # See where you are working
@@ -244,6 +245,8 @@ Read(.env): any file with this name, in the current folder or below it. [[paths]
 # Wildcards
 * matches any part of one name, such as *.pdf.
 ** matches folders at every depth.
+? matches one character.
+"Add path..." accepts these too. While you type, it says in words what the path covers, suggests a correction if something is wrong, and lists files it applies to right now. For example, C:\\Work\\*\\notes.txt covers notes.txt in folders one level below Work, and C:\\Work\\**\\notes.txt covers it at any depth.
 A folder that ends in /* covers its subfolders too, just like /**. [[paths]]
 
 # Without a path
@@ -273,13 +276,14 @@ Claude Code picks up most changes while it runs. After you lift a block on readi
 The same applies after you lift the block on editing. [[block-writes]]
 
 # Check whether Claude uses your changes
-The text at the bottom right compares your last save with the time Claude started. Claude Code does not tell other programs which settings it has loaded, so this is the best available sign.
-In use: Claude started after your last change.
-Claude started before your last change: it probably uses the change already, and a full restart makes sure.
-Not fully in use until you restart Claude: running sessions keep the old settings for part of the change.
+The line below the app's name compares the last change to your settings files with the time Claude started. It covers every file that applies here: global, shared and personal. Claude Code does not tell other programs which settings it has loaded, so this is the best available sign.
+Settings applied: Claude started after the last change.
+Probably applied: Claude started before the last change. It normally picks up changes by itself, and a full restart makes sure.
+Restart needed: running sessions keep the old settings for part of the change.
 
 After saving, the app reminds you and can restart the Claude app for you. Quit Claude in a terminal yourself. Turn the reminder off or on with Settings > Remind me to restart Claude.
-It finds programs named "claude", and only counts changes you saved with this app.
+Applies when Claude starts: Claude is not running.
+It finds programs named "claude", and the one that has been running longest decides. Changes made outside this app count too, but only for your own saves does the app know that a restart is needed.
 """),
 
     Topic("Permission modes", "\nThe permission mode decides what happens "

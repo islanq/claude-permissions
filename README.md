@@ -35,7 +35,9 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 
 - **Current permissions** lists every rule with its real path. Search it, sort it, and find rules that have no effect.
 - **File types** covers groups such as photos, documents or files with passwords.
+- With a project open, your user folder and drives are listed below its files, so you can set permissions inside and outside the project together.
 - **Choose files...** and **Add path...** set permissions for single files, several files and folders at once, or a drive that is not connected.
+- Typed paths can use `*` and `**`. **Add path...** says in plain words what such a path covers, offers a correction you can click, and shows real examples.
 - **Permissions > Ask before private Windows records...** makes Claude ask before it runs commands that show event logs, crash dumps or reliability history. On Windows, the app points it out while this is missing.
 - **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
 - **File > Export permissions summary...** saves what applies to a project now and before, so that Claude can catch up with your changes.
@@ -58,7 +60,7 @@ The app's help has diagrams of which file wins, and why. In short: **Blocked** w
 
 - Nothing is saved until you have seen every change.
 - The app keeps the last 10 copies of each settings file in `~/.claude/permission-manager-backups`.
-- It shows whether Claude started before your last change, and offers a restart. Turn this off with **Settings > Remind me to restart Claude**.
+- The line below the app's name shows at a glance whether Claude already uses your settings: it compares their last change with the time Claude started, and offers a restart. Turn the reminder off with **Settings > Remind me to restart Claude**.
 - It warns about rules that would have no effect, or that would stop Claude from using its own files.
 
 ## Let Claude suggest the rules
