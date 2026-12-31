@@ -36,6 +36,7 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 - **Current permissions** lists every rule with its real path. Search it, sort it, and find rules that have no effect.
 - **File types** covers groups such as photos, documents or files with passwords.
 - **Choose files...** and **Add path...** set permissions for single files, several files and folders at once, or a drive that is not connected.
+- **Permissions > Ask before private Windows records...** makes Claude ask before it runs commands that show event logs, crash dumps or reliability history. On Windows, the app points it out while this is missing.
 - **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
 - **File > Export permissions summary...** saves what applies to a project now and before, so that Claude can catch up with your changes.
 - **File > Import project permissions...** opens suggestions for one project, made by the skill below.
@@ -90,7 +91,7 @@ For example, if you replaced access to your temp folder with `C:\temp\claude\sho
 
 ## What rules cannot do
 
-Rules cover Claude's own file tools. They do not fully cover shell commands or other programs that Claude starts. For stronger limits, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or a separate computer or container.
+Rules cover Claude's own file tools. They do not fully cover shell commands or other programs that Claude starts. Rules for commands match the command as it is written, so a script can get past them. For stronger limits, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or a separate computer or container.
 
 ## Work on the code
 

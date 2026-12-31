@@ -64,6 +64,8 @@ Do this every time, also when the user only asks for suggestions: new rules must
 
 These are findings, not verdicts. Judge each one: a rule can be right for this project, or for the user's other projects if it is global. With no rules at all, the permission mode decides (`general` shows `defaultMode` if it is set). That is a normal start, neither too open nor too strict. If a settings file has a `problem`, say so first: Claude may be ignoring it.
 
+`Private Windows records` under `too_open` concerns the whole computer, not this project. Mention it, and leave the fix to the app's menu: a project file cannot change global settings. Until it is fixed, don't read event logs, crash dumps or similar records yourself unless the user asks for them.
+
 ### 3. Work out the type of project
 
 Read `references/project-types.md` in this skill's folder. Choose the type or mix that fits the scan's `stacks` and folder roles, and say why. Then compare: what does this type usually allow, ask about and block, and what is different here? Call the advice per type your recommendation. Only what the linked docs say is official.

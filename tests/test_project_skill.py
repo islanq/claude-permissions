@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from claude_rules import RECORD_RULES, RECORD_WORDS
+
 
 SKILL = Path(__file__).parents[1] / "skills" / "project-permissions"
 SCRIPT = SKILL / "scripts" / "project_permissions.py"
@@ -365,6 +367,14 @@ class SettingsTestCase(FolderTestCase):
 class Review(SettingsTestCase):
     """What the current permissions are, and where they do not fit."""
 
+    def setUp(self):
+        super().setUp()
+
+        # Windows has a finding of its own, with its own test.
+        patcher = mock.patch.object(tool, "WINDOWS", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def review(self):
         code, self.text = run("review", self.root)
         self.assertEqual(code, 0, self.text)
@@ -383,6 +393,32 @@ class Review(SettingsTestCase):
         )
         for kind in ("too_open", "too_strict", "no_effect"):
             self.assertEqual(result[kind], [])
+
+    def test_private_windows_records(self):
+        what = "Private Windows records"
+
+        with mock.patch.object(tool, "WINDOWS", True):
+            self.review()
+            self.assertIn(what, self.found("too_open"))
+
+            # One shell is not enough, and an allowed command is no help.
+            self.settings("Global", {
+                "ask": ["Bash"], "allow": list(RECORD_RULES)
+            })
+            self.review()
+            self.assertIn(what, self.found("too_open"))
+
+            self.settings("Global", {"ask": list(RECORD_RULES)})
+            self.review()
+            self.assertNotIn(what, self.found("too_open"))
+            self.assertEqual(self.result["too_strict"], [])
+
+        self.settings("Global", {})
+        self.review()
+        self.assertNotIn(what, self.found("too_open"))
+
+    def test_the_app_uses_the_same_commands_for_records(self):
+        self.assertEqual(tool.RECORD_WORDS, RECORD_WORDS)
 
     def test_only_permissions_are_shown(self):
         self.settings(

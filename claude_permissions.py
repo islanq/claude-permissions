@@ -39,12 +39,15 @@ from claude_rules import (
     is_setting,
     list_changes,
     parse_manual_path,
+    RECORD_RULES,
+    protect_records,
     recommended_access,
+    records_protected,
     remove_rules,
     user_folder,
 )
 from claude_settings import (
-    ACCESS, CHOICES, access_text, describe_setting
+    ACCESS, CHOICES, RECORD_REASONS, access_text, describe_setting
 )
 from claude_theme import ScrolledText
 from claude_views import (
@@ -68,6 +71,15 @@ SETTINGS = {
     "Shared": "settings.json",
 }
 
+
+WINDOWS = os.name == "nt"
+
+RECORDS_INTRO = (
+    "Claude will ask before it runs commands that show Windows event logs, "
+    "crash dumps or reliability history. This applies in all your projects. "
+    "A script, or a command written another way, can still get past these "
+    "rules."
+)
 
 # Who the settings in each scope are for.
 REACH = {
@@ -221,6 +233,7 @@ class PermissionManager(tk.Tk):
         preferences = claude_theme.load_preferences()
         self.theme = tk.StringVar(value=preferences["theme"])
         self.rule_colors = tk.StringVar(value=preferences["rule_colors"])
+        self.show_records_notice = preferences["records_notice"] == "Show"
 
         self.create_menu()
         self.create_layout()
@@ -305,6 +318,12 @@ class PermissionManager(tk.Tk):
             label="Apply recommended Claude access...",
             command=self.apply_recommended_access
         )
+
+        if WINDOWS:
+            permissions.add_command(
+                label="Ask before private Windows records...",
+                command=self.protect_records
+            )
 
         settings = bar.add("Settings")
         settings.add_command(
@@ -400,6 +419,7 @@ class PermissionManager(tk.Tk):
         toolbar = ttk.Frame(header)
         toolbar.pack(fill="x", pady=(12, 0))
         self.create_toolbar(toolbar)
+        self.create_records_notice(toolbar)
 
         # Packed before the tabs so a small window never hides it.
         self.status_bar = ttk.Label(
@@ -432,6 +452,47 @@ class PermissionManager(tk.Tk):
         self.create_overview()
 
         HelpView(self.help_tab).pack(fill="both", expand=True)
+
+    def create_records_notice(self, toolbar):
+        self.records_notice = ttk.Frame(toolbar)
+
+        ttk.Label(
+            self.records_notice, style="Ask.TLabel",
+            text="Commands can read your Windows logs."
+        ).pack(side="left")
+
+        self.hide_records_button = ttk.Button(
+            self.records_notice, text="Hide", style="Link.TButton",
+            command=self.hide_records_notice
+        )
+        self.records_button = ttk.Button(
+            self.records_notice, text="Ask first...", style="Link.TButton",
+            command=self.protect_records
+        )
+        self.records_button.pack(side="left", padx=10)
+        self.hide_records_button.pack(side="left")
+
+    def hide_records_notice(self):
+        self.show_records_notice = False
+        self.remember("records_notice", "Hide")
+        self.update_records_notice()
+
+    def update_records_notice(self):
+        """Show the notice while the global settings do not protect them."""
+
+        missing = False
+
+        if WINDOWS and self.show_records_notice:
+            try:
+                _, data = read_settings(user_folder() / "settings.json")
+                missing = not records_protected(data.get("permissions", {}))
+            except (OSError, ValueError):
+                pass        # Opening the global settings explains this.
+
+        if missing:
+            self.records_notice.pack(side="left", padx=18)
+        else:
+            self.records_notice.pack_forget()
 
     def create_toolbar(self, toolbar):
         ttk.Button(
@@ -1011,6 +1072,7 @@ class PermissionManager(tk.Tk):
             self.status.set("Settings unavailable. Saving disabled.")
 
         self.refresh_overview()
+        self.update_records_notice()
         self.update_folder_summary()
         self.update_preview()
 
@@ -1160,6 +1222,26 @@ class PermissionManager(tk.Tk):
             return
 
         self.confirm_save(updated)
+
+    def protect_records(self):
+        """Offer to ask before commands show private Windows records."""
+
+        if not self.global_mode:
+            self.load_system()
+
+        if self.settings_path is None:
+            return
+
+        try:
+            updated = protect_records(self.data)
+        except ValueError as error:
+            messagebox.showerror("Cannot apply permissions", str(error))
+            return
+
+        self.confirm_save(updated, intro=RECORDS_INTRO, reasons={
+            rule: reason for word, reason in RECORD_REASONS.items()
+            for rule in RECORD_RULES if f"*{word}*" in rule
+        })
 
     def open_general_settings(self):
         """Offer the settings that are not tied to a file or folder."""

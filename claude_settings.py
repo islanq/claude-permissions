@@ -9,7 +9,8 @@ import os
 from collections import namedtuple
 
 from claude_rules import (
-    BLOCK_READS, BLOCK_WRITES, Described, SETTINGS_GROUP, directory_of
+    BLOCK_READS, BLOCK_WRITES, RECORDS, Described, SETTINGS_GROUP,
+    directory_of
 )
 
 
@@ -160,7 +161,36 @@ OPTIONS = (
     ),
 )
 
-OPTION_NAMES = {option.name: option for option in OPTIONS}
+# Not in the settings window, because it only works well together with rules
+# for commands. Permissions > Ask before private Windows records adds both.
+RECORDS_OPTION = Option(
+    RECORDS, "Ask before reading private Windows records", "",
+    REFERENCE + "automode",
+    Described("Auto mode", SETTINGS_GROUP, "Private Windows records"),
+    "Sessions in Auto mode",
+    "Tells the second model in Auto mode to stop Claude from reading event "
+    "logs, crash dumps and similar records unless you asked for it. This can "
+    "also catch scripts that the rules for commands miss.",
+    "The second model in Auto mode no longer checks for private Windows "
+    "records."
+)
+
+# What the commands in RECORD_WORDS show, for the review of their rules.
+RECORD_REASONS = {
+    "Get-WinEvent": "This command shows the Windows event logs, such as "
+                    "sign-ins, errors and crashes.",
+    "EventLog": "Covers Get-EventLog and other names with EventLog, which "
+                "show the Windows event logs.",
+    "wevtutil": "This program shows, exports and clears Windows event logs.",
+    "NTLogEvent": "Another way to ask Windows for its event logs.",
+    "ReliabilityRecords": "Shows the history of crashes, failed updates and "
+                          "installed programs.",
+    "Minidump": "Crash dumps can hold parts of what was in memory.",
+}
+
+OPTION_NAMES = {
+    option.name: option for option in (*OPTIONS, RECORDS_OPTION)
+}
 
 
 def permission_name(tool):
