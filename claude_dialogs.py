@@ -262,6 +262,20 @@ def start_text(started):
     return time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M")
 
 
+def short_time(moment):
+    """Write a time for a narrow place: 14:02, Mon 14:02 or 3 Dec."""
+
+    time = datetime.fromtimestamp(moment)
+    days = (datetime.now().date() - time.date()).days
+
+    if days == 0:
+        return time.strftime("%H:%M")
+    if 0 < days < 7:
+        return time.strftime("%a %H:%M")
+
+    return f"{time.day} {time.strftime('%b' if days < 300 else '%b %Y')}"
+
+
 class GeneralSettingsDialog(tk.Toplevel):
     """Changes Claude Code settings that are not tied to a file or folder."""
 

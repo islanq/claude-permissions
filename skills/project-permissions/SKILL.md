@@ -183,7 +183,7 @@ If no folder was named, use the folder that holds the current project and say so
 
 The output is a finished report:
 
-- **Personal** is `.claude/settings.local.json`, for this user on this computer. **Shared** is `.claude/settings.json`, for everybody who works on the project. `-` means that there is no such file.
+- **Personal** is `.claude/settings.local.json`, for this user on this computer. **Shared** is `.claude/settings.json`, for everybody who works on the project. `-` means that there is no such file. That is normal: a permission request creates the personal file when the user allows something.
 - `To check` counts possible problems. Projects with most of them come first.
 - **Global settings** apply on top of each project's own rules, and a blocked rule there wins everywhere.
 

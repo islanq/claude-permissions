@@ -131,20 +131,34 @@ class SystemPermissionManager(PermissionManager):
             open=True
         )
 
-        for drive in self.available_drives():
-            item = self.insert_path(
-                root, drive, self.drive_label(drive), tags=("drive",)
-            )
-
-            # Lazy loading prevents scanning entire drives.
-            self.tree.insert(
-                item,
-                "end",
-                text="Loading..."
-            )
-
+        self.insert_drives(root)
         self.reload_settings()
         self.tabs.select(0)
+
+    def insert_place(self, parent, path, label):
+        item = self.insert_path(parent, path, label, tags=("drive",))
+
+        # Its contents are read only when it is opened.
+        self.tree.insert(item, "end", text="Loading...")
+
+    def insert_drives(self, parent):
+        for drive in self.available_drives():
+            self.insert_place(parent, drive, self.drive_label(drive))
+
+    def show_project(self):
+        """List the project, and below it the places outside."""
+
+        super().show_project()
+
+        root = self.tree.insert(
+            "", "end", text="Outside this project", open=True
+        )
+        home = Path.home()
+
+        if home != self.project:
+            self.insert_place(root, home, f"Your user folder ({home.name})")
+
+        self.insert_drives(root)
 
     def open_project(self):
         """Switch back to project-specific browsing."""
@@ -238,14 +252,14 @@ class SystemPermissionManager(PermissionManager):
             self.status.set(f"Cannot open folder: {error}")
 
     def location_for(self, path):
-        """Return an absolute rule path for global configuration."""
+        """Return an absolute rule path for places outside a project."""
 
-        if not self.global_mode:
+        if not self.global_mode and path.is_relative_to(self.project):
             return super().location_for(path)
 
         # Drives and added paths may be disconnected, so do not inspect them.
         if path == Path(path.anchor) or path in self.manual:
-            return absolute_location(path)
+            return absolute_location(path, path in self.manual)
 
         if is_link(path):
             raise ValueError(f"Linked paths are unsupported: {path}")
@@ -277,13 +291,19 @@ class SystemPermissionManager(PermissionManager):
             if path == Path(path.anchor)
         ]
 
-        if self.global_mode and drives:
+        if drives:
             names = "\n".join(str(path) for path in drives)
 
             recursive = (
                 "Everything, including subfolders"
                 if self.recursive.get()
                 else "Files directly inside (no subfolders)"
+            )
+
+            reach = (
+                "every Claude Code project using your account"
+                if self.global_mode else
+                "everything that Claude does in this project"
             )
 
             approved = messagebox.askyesno(
@@ -293,8 +313,7 @@ class SystemPermissionManager(PermissionManager):
                 f"Applies to: {recursive}\n"
                 f"Read files: {self.read_action.get()}\n"
                 f"Edit files: {self.edit_action.get()}\n\n"
-                f"These rules can affect every Claude Code "
-                f"project using your account.\n\n"
+                f"These rules can affect {reach}.\n\n"
                 f"Continue to review changes?",
                 icon="warning"
             )

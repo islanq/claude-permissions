@@ -2,7 +2,7 @@
 
 Claude Code reads settings when it starts and picks up most later changes by
 itself. It does not say which it has loaded, so this compares the time of a
-save with the time each program started.
+change with the time each program started.
 """
 
 import ctypes
@@ -20,14 +20,14 @@ from pathlib import Path
 # "started" is in seconds since 1970, like time.time().
 Program = namedtuple("Program", "pid parent path started")
 
-# When a settings file was last saved here, and when it was last saved with a
+# When a settings file last changed, and when it was last saved here with a
 # change that running sessions do not pick up (or None).
 Save = namedtuple("Save", "time restart")
 
 # What the check found.
-NOT_SAVED = "not saved"         # Nothing was saved with this app yet.
+NOT_SAVED = "not saved"         # There are no settings yet.
 NOT_RUNNING = "not running"
-IN_USE = "in use"               # Claude started after the last save.
+IN_USE = "in use"               # Claude started after the last change.
 LIKELY = "likely in use"        # Claude picks up such changes by itself.
 NEEDS_RESTART = "needs restart"
 
@@ -74,6 +74,26 @@ def read_save(folder):
         )
     except (OSError, ValueError, TypeError, KeyError):
         return None
+
+
+def last_change(path, folder):
+    """Return when a settings file last changed, here or anywhere else.
+
+    folder holds the file's backups. Only saves with this app tell whether
+    the change needs a restart. None means that there is no file.
+    """
+
+    saved = read_save(folder)
+
+    try:
+        changed = path.stat().st_mtime
+    except OSError:
+        return saved
+
+    if saved is None:
+        return Save(changed, None)
+
+    return Save(max(changed, saved.time), saved.restart)
 
 
 # ---------------------------------------------------------- Running programs

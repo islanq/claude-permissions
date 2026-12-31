@@ -12,7 +12,7 @@ from unittest import mock
 
 import claude_running
 
-from claude_dialogs import RestartDialog
+from claude_dialogs import RestartDialog, short_time
 from claude_running import (
     IN_USE, LIKELY, NEEDS_RESTART, NOT_RUNNING, NOT_SAVED, Program, Save,
     check_saves, is_desktop, read_save, record_save, start_command
@@ -226,6 +226,53 @@ class Reminder(AppTestCase):
 
         restart.assert_called_once()
         self.assertIn("did not close", self.dialogs[-1][1])
+
+    def status(self):
+        self.app.update_usage()
+        return (self.app.applied_label.cget("text"),
+                self.app.times_label.cget("text"))
+
+    def change_elsewhere(self, moment):
+        path = self.write_settings(self.home, {"deny": ["Read(//c/a)"]})
+        os.utime(path, (moment, moment))
+
+    def test_status_compares_the_files_with_the_last_start(self):
+        now = time.time()
+        self.assertEqual(self.status()[0], "No settings yet")
+
+        # Changed by hand or by Claude, not with this app.
+        self.change_elsewhere(now)
+        text, times = self.status()
+        self.assertEqual(text, "Probably applied")
+        self.assertIn(f"Changed {short_time(now)}", times)
+        self.assertIn(f"Claude started {short_time(now - 60)}", times)
+
+        self.change_elsewhere(now - 120)
+        self.assertEqual(self.status()[0], "Settings applied")
+
+        self.running.return_value = []
+        text, times = self.status()
+        self.assertEqual(text, "Applies when Claude starts")
+        self.assertNotIn("started", times)
+
+    def test_status_names_a_needed_restart_even_without_reminders(self):
+        self.save(defaultMode="plan").destroy()
+        self.app.set_restart_reminder("Off")
+        self.assertEqual(self.status()[0], "Restart needed")
+        self.assertFalse(self.app.restart_button.winfo_manager())
+
+    def test_the_longest_running_claude_decides(self):
+        now = time.time()
+        self.change_elsewhere(now - 60)
+        self.running.return_value = [terminal(now), terminal(now - 90)]
+        self.assertEqual(self.status()[0], "Probably applied")
+
+    def test_short_times(self):
+        now = time.time()
+        self.assertRegex(short_time(now), r"^\d\d:\d\d$")
+        self.assertRegex(short_time(now - 2 * 86400), r"^\w+ \d\d:\d\d$")
+        self.assertRegex(short_time(now - 30 * 86400), r"^\d+ \w+$")
+        self.assertRegex(short_time(now - 400 * 86400), r"\d{4}$")
 
     def test_damaged_records_are_ignored(self):
         folder = self.home / "records"

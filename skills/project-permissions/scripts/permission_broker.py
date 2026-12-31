@@ -611,6 +611,7 @@ class Plan:
             "change": change["change"], "list": where, "value": value,
             "scope": scope, "effect": effect, "take_care": care,
             "saved_in": str(settings.path),
+            "creates_file": settings.raw is None,
             "reason": one_line(change["reason"], 300)
         })
         return None
@@ -1025,8 +1026,9 @@ class ConsentWindow:
 
         lines += [
             (f"The agent says: {change['reason']}", "muted", False),
-            (f"{change['scope']} settings: {change['saved_in']}", "muted",
-             False),
+            (f"{change['scope']} settings: {change['saved_in']}"
+             + (" (will be created)" if change["creates_file"] else ""),
+             "muted", False),
         ]
 
         for text, color, mono in lines:
@@ -1195,7 +1197,9 @@ def ask(options):
         approved=[names[index] for index in answer], declined=declined,
         still_blocked=blocked,
         saved_in=sorted({plan.changes[index]["saved_in"]
-                         for index in answer})
+                         for index in answer}),
+        created=sorted({plan.changes[index]["saved_in"] for index in answer
+                        if plan.changes[index]["creates_file"]})
     )
 
 

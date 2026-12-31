@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from claude_rules import absolute_location
 from tests.helpers import AppTestCase
 
 
@@ -338,6 +339,129 @@ class ManualEntries(AppTestCase):
         self.assertEqual(
             app.proposed_type_changes(),
             [("deny", f"Read({self.root}/Photos/**/*.raw)")]
+        )
+
+
+class OutsidePlaces(AppTestCase):
+    """The user folder and drives below the files of a project."""
+
+    def setUp(self):
+        super().setUp()
+        self.drive = Path(self.home.anchor)
+        (self.home / "Photos").mkdir()
+        (self.home / "notes.txt").touch()
+        (self.project / "src").mkdir()
+
+    def expand(self, app, path):
+        app.tree.focus(self.find_item(app, path))
+        app.expand_folder(None)
+
+    @staticmethod
+    def titles(app, parent=""):
+        return [app.tree.item(item, "text")
+                for item in app.tree.get_children(parent)]
+
+    def test_they_are_at_the_bottom(self):
+        app = self.open_app()
+        self.assertEqual(self.titles(app), ["project", "Outside this project"])
+        places = app.tree.get_children()[-1]
+        self.assertTrue(app.tree.item(places, "open"))
+        self.assertEqual(self.titles(app, places), [
+            "Your user folder (home)",
+            *map(app.drive_label, app.available_drives())
+        ])
+
+        # They stay there after adding a path, and after a refresh.
+        app.add_manual_path(str(unused_location() / "x"))
+
+        for _ in range(2):
+            self.assertEqual(self.titles(app), [
+                "project", "Added paths", "Outside this project"
+            ])
+            app.refresh()
+
+    def test_nothing_is_read_before_it_is_opened(self):
+        with mock.patch.object(Path, "iterdir", autospec=True,
+                               side_effect=Path.iterdir) as read:
+            self.open_app()
+
+        self.assertEqual({call.args[0] for call in read.call_args_list}
+                         & {self.home, *map(Path, [self.drive])}, set())
+
+    def test_places_inside_and_outside_change_together(self):
+        for scope in ("Personal", "Shared"):
+            with self.subTest(scope=scope):
+                app = self.open_app()
+                app.scope.set(scope)
+                app.change_scope()
+                self.expand(app, self.home)
+
+                for path in (self.project / "src", self.home / "Photos",
+                             self.home / "notes.txt"):
+                    self.check(app, path)
+
+                app.read_action.set("Ask first")
+                home = absolute_location(self.home)
+                self.assertEqual(app.proposed_changes(), [
+                    ("ask", "Read(/src/**)"),
+                    ("ask", f"Read({home}/Photos/**)"),
+                    ("ask", f"Read({home}/notes.txt)"),
+                ])
+
+    def test_the_project_reached_through_its_drive_is_the_same(self):
+        app = self.open_app()
+        item = app.insert_path("", self.project / "src", "src")
+        app.set_checked(item, True)
+        self.assertEqual(app.patterns_for(self.project / "src"), ["/src/**"])
+        self.check(app, self.project / "src")
+        self.assertEqual(app.selected_paths(), [self.project / "src"])
+
+    def test_a_missing_place_is_refused(self):
+        app = self.open_app()
+        self.expand(app, self.home)
+        (self.home / "Photos").rmdir()
+
+        with self.assertRaisesRegex(ValueError, "no longer exists"):
+            app.patterns_for(self.home / "Photos")
+
+    def test_file_types_in_an_outside_folder(self):
+        app = self.open_app()
+        self.check(app, self.home)
+        app.type_scope.set("Checked drives and folders")
+        app.custom_extensions.set("raw")
+        app.type_preset("Block", "No change")
+        self.assertEqual(app.proposed_type_changes(), [
+            ("deny", f"Read({absolute_location(self.home)}/**/*.raw)")
+        ])
+
+    def test_a_whole_drive_needs_a_second_yes(self):
+        app = self.open_app()
+        self.check(app, self.drive)
+        app.read_action.set("Block")
+
+        with mock.patch.object(app, "confirm_save") as save, mock.patch(
+            "tkinter.messagebox.askyesno", return_value=False
+        ) as ask:
+            app.apply_rules()
+
+        save.assert_not_called()
+        self.assertIn("this project", ask.call_args.args[1])
+        self.assertNotIn("every Claude Code", ask.call_args.args[1])
+
+    def test_summary_works_outside(self):
+        self.write_settings(self.project, {
+            "deny": [f"Read({absolute_location(self.home)}/**)"]
+        })
+        app = self.open_app()
+        self.highlight(app, self.home)
+        self.assertIn("Blocked", app.folder_summary.read_text.get())
+
+    def test_home_as_a_project_is_not_listed_twice(self):
+        self.project = self.home
+        app = self.open_app()
+        self.assertEqual(
+            self.titles(app, app.tree.get_children()[-1]),
+            [app.drive_label(drive) for drive in app.available_drives()]
         )
 
 
