@@ -167,6 +167,10 @@ def apply_theme(root, palette):
 
     style.configure("Treeview", rowheight=25)
     style.configure("Title.TLabel", font=(UI_FONT, 16, "bold"))
+    style.configure(
+        "Context.TLabel", font=(UI_FONT, 20, "bold"),
+        foreground=palette["accent"]
+    )
     style.configure("Heading.TLabel", font=(UI_FONT, 10, "bold"))
 
     # A button, so that links also work from the keyboard.

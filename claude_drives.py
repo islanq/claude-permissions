@@ -67,24 +67,12 @@ class SystemPermissionManager(PermissionManager):
             command=self.open_settings_location
         ).pack(side="right")
 
-        # The location is packed last, so a long path is cut off instead of
-        # pushing the scope out of the window.
         self.scope_box.pack(side="right", padx=8)
 
         ttk.Label(
             toolbar,
             text="Settings scope"
         ).pack(side="right")
-
-        ttk.Label(
-            toolbar,
-            textvariable=self.location
-        ).pack(
-            side="left",
-            padx=15,
-            fill="x",
-            expand=True
-        )
 
         self.scope_box.bind(
             "<<ComboboxSelected>>",
@@ -133,10 +121,6 @@ class SystemPermissionManager(PermissionManager):
         # for one, and settings_file() picks the global settings.
         self.project = Path.home()
         self.config.set("Shared")
-
-        self.location.set(
-            f"{COMPUTER}  •  Global settings"
-        )
 
         self.reset_tree()
 
@@ -193,8 +177,6 @@ class SystemPermissionManager(PermissionManager):
         self.config.set(requested_scope)
         self.project = Path(folder).resolve()
 
-        self.location.set(str(self.project))
-
         self.show_project()
         self.reload_settings()
         self.tabs.select(0)
@@ -221,6 +203,12 @@ class SystemPermissionManager(PermissionManager):
 
         self.show_project()
         self.reload_settings()
+
+    def browse_places(self):
+        return super().browse_places() + [
+            (self.drive_label(drive), drive)
+            for drive in self.available_drives()
+        ]
 
     def expand_folder(self, event):
         item = self.tree.focus()
@@ -315,20 +303,3 @@ class SystemPermissionManager(PermissionManager):
                 return
 
         super().apply_rules()
-
-    def refresh_overview(self):
-        super().refresh_overview()
-
-        if self.settings_path is None:
-            return
-
-        scope = (
-            "Global settings: all projects"
-            if self.global_mode
-            else f"{self.config.get()} settings: this project"
-        )
-
-        self.summary.set(
-            f"{scope}\n"
-            f"{self.summary.get()}"
-        )
