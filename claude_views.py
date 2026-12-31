@@ -7,7 +7,7 @@ import webbrowser
 
 from collections import namedtuple
 from pathlib import Path
-from tkinter import ttk
+from tkinter import font, ttk
 
 from claude_rules import (
     ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES, SETTINGS_GROUP,
@@ -696,6 +696,11 @@ class ChangesTable(ttk.Frame):
                 name, anchor="w", command=lambda name=name: self.sort_by(name)
             )
 
+        # Changes that will not be saved are struck through.
+        self.struck = font.nametofont("TkDefaultFont", self).copy()
+        self.struck.configure(overstrike=True)
+        self.tree.tag_configure("skipped", font=self.struck)
+
         self.tree.bind("<Button-1>", self.click)
         self.tree.bind("<space>", self.toggle_selected)
         self.tree.bind("<<TreeviewSelect>>", lambda event: self.explain())
@@ -1278,10 +1283,13 @@ class ReviewDialog(tk.Toplevel):
 class ManualEntryDialog(tk.Toplevel):
     """Asks for a path that is not connected or not listed."""
 
-    def __init__(self, parent, on_add):
+    def __init__(self, parent, on_add, browse):
+        """browse(dialog, on_choose) lets the user choose existing paths."""
+
         super().__init__(parent)
 
         self.on_add = on_add
+        self.browse = browse
         self.path = tk.StringVar()
         self.kind = tk.StringVar(value="folder")
         self.error = tk.StringVar()
@@ -1301,13 +1309,23 @@ class ManualEntryDialog(tk.Toplevel):
             body,
             text=(
                 f"Type the full path, for example {EXAMPLE_PATHS}. "
-                "It does not need to be connected."
+                "It does not need to be connected.\n"
+                "Or browse to choose several files and folders at once."
             ),
             style="Muted.TLabel"
         ).pack(anchor="w", pady=(4, 10))
 
-        entry = ttk.Entry(body, textvariable=self.path, width=64)
-        entry.pack(fill="x")
+        row = ttk.Frame(body)
+        row.pack(fill="x")
+
+        self.browse_button = ttk.Button(
+            row, text="Browse...",
+            command=lambda: self.browse(self, self.add_chosen)
+        )
+        self.browse_button.pack(side="right", padx=(8, 0))
+
+        entry = ttk.Entry(row, textvariable=self.path, width=64)
+        entry.pack(side="left", fill="x", expand=True)
 
         kinds = ttk.Frame(body)
         kinds.pack(anchor="w", pady=10)
@@ -1341,5 +1359,21 @@ class ManualEntryDialog(tk.Toplevel):
             self.on_add(self.path.get(), self.kind.get() == "folder")
         except ValueError as error:
             self.error.set(str(error))
+        else:
+            self.destroy()
+
+    def add_chosen(self, chosen):
+        """Add browsed paths, given as (path, whether it is a folder)."""
+
+        rejected = []
+
+        for path, folder in chosen:
+            try:
+                self.on_add(str(path), folder)
+            except ValueError as error:
+                rejected.append(f"{path}: {error}")
+
+        if rejected:
+            self.error.set("Could not add:\n" + "\n".join(rejected))
         else:
             self.destroy()

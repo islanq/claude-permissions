@@ -135,7 +135,10 @@ TOPICS = (
 Claude Code picks up most changes while it runs. [[reload]]
 
 # One file, or something that is not listed
-"Choose files..." picks single files. "Add path..." takes a typed path, even for a drive that is not connected. Both add the path under "Added paths" and check it. Entries last until you close the app; rules you save from them are permanent.
+"Choose files..." picks single files. "Add path..." takes a typed path, even for a drive that is not connected. Its "Browse..." button lets you check several files and folders at once. All of these add the paths under "Added paths" and check them. Entries last until you close the app; rules you save from them are permanent.
+
+# See where you are working
+The large text at the top right names the open project and whose settings you are changing. Choose another scope next to "Settings scope".
 
 # See what applies now
 Select a row to see its permissions. The Current permissions tab lists every rule in the open settings file. You can search it, sort it and remove rules there.
@@ -321,7 +324,7 @@ An organization or a single session can add more rules. [[precedence]]
 Do not rely on rules alone to protect secrets from programs you let Claude run.
 """),
 
-    Topic("Import project permissions", """
+    Topic("Import and export", """
 File > Import project permissions adds suggested rules for one project from a JSON file. The project-permissions skill can make such a file: ask Claude to suggest permissions for a project folder.
 
 You can also ask it to look at the rules you have. For example: "This is our project folder. I feel like our permissions are too permissive, but I'm not sure. What are the best practices for this type of project?"
@@ -336,6 +339,10 @@ You can also ask it to look at the rules you have. For example: "This is our pro
 A file can only cover the project's own files, additional folders, and what to ask about or block. It cannot allow commands, and it never loosens a rule you already have.
 
 The rules go into the settings scope that is open: Personal for you alone, or Shared for everyone on the project. [[files]]
+
+# Tell Claude what you changed
+File > Export permissions summary saves the global, shared and personal permissions of the open project, together with the older ones. Give the file to Claude in that project, for example: "My permissions changed. Use the project-permissions skill with this file." Claude then finds out which folders it can no longer use and what probably replaces them, and tells you what is unclear.
+Export to the same file each time. The new summary then compares with the last one. Text that looks like a password is hidden, but folder names are not.
 
 # Commands you want to allow
 In Claude Code, choose "Yes, and don't ask again" when it asks to run a command. It then saves a rule for that command. [[system]]

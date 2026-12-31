@@ -334,8 +334,8 @@ class ScanWithGit(FolderTestCase):
         self.assertFalse(marker.exists())
 
 
-class Review(FolderTestCase):
-    """What the current permissions are, and where they do not fit."""
+class SettingsTestCase(FolderTestCase):
+    """A project and a user folder with made-up settings files."""
 
     def setUp(self):
         super().setUp()
@@ -360,6 +360,10 @@ class Review(FolderTestCase):
         path.write_text(
             json.dumps({"permissions": permissions, **others}), "utf-8"
         )
+
+
+class Review(SettingsTestCase):
+    """What the current permissions are, and where they do not fit."""
 
     def review(self):
         code, self.text = run("review", self.root)
@@ -517,12 +521,610 @@ class Review(FolderTestCase):
         for word in ("too_open", "too_strict", "no_effect", "not_checked"):
             self.assertIn(word, text)
 
-        for link in ("references/project-types.md",):
+        for link in ("references/project-types.md",
+                     "references/exported-summary.md"):
             self.assertIn(link, text)
             self.assertTrue((SKILL / link).is_file())
 
         description = text.split("description: ")[1].split("\n")[0]
         self.assertLess(len(description), 1024)
+
+
+class Compare(SettingsTestCase):
+    """What an exported summary says has changed, and what that affects."""
+
+    def setUp(self):
+        super().setUp()
+        self.system_temp = self.top / "system-temp"
+        self.old_folder = self.top / "temp"
+        self.new_folder = self.old_folder / "claude" / "my-app"
+        patcher = mock.patch.object(
+            tool.tempfile, "gettempdir", return_value=str(self.system_temp)
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def rule(name, path):
+        """Write a rule for a whole folder by its full path."""
+
+        return f"{name}(/{tool.slashed(path)}/**)"
+
+    def states(self, **scopes):
+        files = {
+            "Global": self.user / "settings.json",
+            "Shared": self.root / ".claude" / "settings.json",
+            "Personal": self.root / ".claude" / "settings.local.json",
+        }
+        result = []
+
+        for scope, path in files.items():
+            values = dict(scopes.get(scope, {}))
+            entry = {"scope": scope, "file": str(path),
+                     "found": scope in scopes}
+
+            if "problem" in values:
+                entry["problem"] = values.pop("problem")
+
+            entry["permissions"] = {
+                "deny": [], "ask": [], "allow": [],
+                "additionalDirectories": [], "general": {}, **values
+            }
+            result.append(entry)
+
+        return result
+
+    def summary(self, now, before=None, **others):
+        return {
+            "format": "claude-permission-manager/summary", "version": 1,
+            "exported": "2026-12-30T19:05:00+01:00",
+            "project": {"name": "my-app", "folder": str(self.root)},
+            "settings": self.states(**now),
+            "previous": None if before is None else {
+                "from": "this session", "time": None,
+                "settings": self.states(**before)
+            },
+            **others
+        }
+
+    def save(self, data, name="my-app.permissions-summary.json"):
+        path = self.top / name
+        path.write_text(
+            data if isinstance(data, str) else json.dumps(data), "utf-8"
+        )
+        return path
+
+    def compare(self, now, before=None, *options, **others):
+        path = self.save(self.summary(now, before, **others))
+        code, self.text = run(
+            "compare", path, "--project", self.root, *options
+        )
+        self.assertEqual(code, 0, self.text)
+        self.result = json.loads(self.text)
+        return self.result
+
+    def by_folder(self, name):
+        return {item["folder"]: item for item in self.result[name]}
+
+    def kinds(self):
+        return {(item["kind"], item["folder"])
+                for item in self.result["conflicts"]}
+
+    # The whole story
+
+    def test_temp_folder_moved(self):
+        old, new = str(self.old_folder), str(self.new_folder)
+        self.write({
+            "CLAUDE.md": "# Notes\n\nPut temp files in "
+                         f"{old} always.\nNew ones go in {new}.\n",
+            "scripts/build.py": f"import os\nOUT = {old + os.sep!r}\n",
+            "scripts/other.py": f"X = {old + 'erature'!r}\n",
+            ".claude/agents/helper.md": "Use `../temp/x`.\n",
+            "src/plain.py": "temp = 1\n",
+        })
+        self.write({"a.txt": "", "sub/b.txt": "", "claude/my-app/c": ""},
+                   self.old_folder)
+        now = {"Personal": {"additionalDirectories": [new]}}
+        self.settings("Personal", {"additionalDirectories": [new]})
+        self.compare(now, {"Personal": {"additionalDirectories": [old]}})
+
+        self.assertFalse(self.result["stale"]["stale"])
+        self.assertEqual(
+            [(c["change"], c["what"], c["scope"])
+             for c in self.result["changes"]],
+            [("removed", old, "Personal"), ("added", new, "Personal")]
+        )
+        lost = self.by_folder("lost")
+        self.assertEqual(set(lost), {old})
+        self.assertEqual(
+            lost[old]["read"], {"before": "allowed", "now": "asks first"}
+        )
+
+        move, = self.result["likely_moves"]
+        self.assertEqual(move["from"], old)
+        self.assertEqual([to["folder"] for to in move["to"]], [new])
+        self.assertTrue(move["to"][0]["usable"])
+        self.assertIn("temporary files", str(move["to"][0]["why"]))
+
+        self.assertEqual(
+            {item["file"]: item["lines"] for item in self.result["mentions"]},
+            {"/CLAUDE.md": [3], "/scripts/build.py": [2],
+             "/.claude/agents/helper.md": [1]}
+        )
+        files, = (item for item in self.result["conflicts"]
+                  if item["kind"] == "old folder still has files")
+        self.assertIn("2 files", files["detail"])
+        self.assertNotIn("a.txt", self.text)
+
+    def test_new_folder_inside_the_blocked_old_one(self):
+        old, new = str(self.old_folder), str(self.new_folder)
+        self.write({"a.txt": ""}, self.old_folder)
+        self.compare(
+            {"Global": {"deny": [self.rule("Read", old)]},
+             "Personal": {"additionalDirectories": [new]}},
+            {"Personal": {"additionalDirectories": [old]}}
+        )
+        self.assertEqual(self.by_folder("lost")[old]["edit"]["now"],
+                         "blocked")
+        self.assertNotIn(new, self.by_folder("opened"))
+        self.assertIn(("new folder is still blocked", new), self.kinds())
+        self.assertFalse(self.result["likely_moves"][0]["to"][0]["usable"])
+
+        # What is blocked now is not looked into, not even to count.
+        self.assertNotIn(("old folder still has files", old), self.kinds())
+        self.assertIn(old, "\n".join(self.result["not_checked"]))
+
+    # Changes
+
+    def test_no_changes(self):
+        same = {"Shared": {"allow": ["Edit(/src/**)"]}}
+        self.settings("Shared", same["Shared"])
+        self.compare(same, same)
+
+        for name in ("changes", "lost", "opened", "likely_moves", "mentions",
+                     "conflicts"):
+            self.assertEqual(self.result[name], [], name)
+
+        self.assertIn("Nothing changed", self.result["message"])
+
+    def test_rules_with_the_same_meaning_are_not_changes(self):
+        source = self.root / "src"
+        self.compare(
+            {"Personal": {
+                "allow": ["Edit(/src/**)", "Bash(git log *)", "WebFetch",
+                          "mcp__files"],
+                "deny": ["Read(**/.env)"],
+                "general": {"disableAutoMode": True}
+            }},
+            {"Personal": {
+                "allow": [self.rule("Edit", source), "Bash(git log:*)",
+                          "WebFetch(*)", "mcp__files__*"],
+                "deny": ["Read(.env)"],
+                "general": {"disableAutoMode": "disable",
+                            "sandbox.enabled": False}
+            }}
+        )
+        self.assertEqual(self.result["changes"], [])
+
+        # In allow, src/** is only the top folder.
+        self.compare({"Shared": {"allow": ["Edit(src/**)"]}},
+                     {"Shared": {"allow": ["Edit(**/src/**)"]}})
+        self.assertEqual(len(self.result["changes"]), 2)
+
+    def test_only_general_settings_changed(self):
+        self.compare(
+            {"Global": {"general": {"defaultMode": "plan"}}},
+            {"Global": {"general": {"disableAutoMode": True}}}
+        )
+        self.assertEqual(
+            {(c["what"], c["change"], c["before"], c["now"])
+             for c in self.result["changes"]},
+            {("defaultMode", "general", None, "plan"),
+             ("disableAutoMode", "general", True, None)}
+        )
+        self.assertEqual(self.result["lost"], [])
+
+    def test_rule_moved_between_states(self):
+        self.compare({"Shared": {"ask": ["Edit(/src/**)"]}},
+                     {"Shared": {"allow": ["Edit(/src/**)"]}})
+        change, = self.result["changes"]
+        self.assertEqual(
+            (change["change"], change["from"], change["to"]),
+            ("moved", "allow", "ask")
+        )
+        lost = self.by_folder("lost")[str(self.root / "src")]
+        self.assertEqual(lost["edit"],
+                         {"before": "allowed", "now": "asks first"})
+        self.assertEqual(lost["read"]["now"], "allowed")
+        self.assertEqual(self.result["likely_moves"], [])
+
+    def test_rule_moved_between_scopes(self):
+        rules = {"allow": ["Edit(/src/**)"]}
+        self.compare({"Shared": rules}, {"Personal": rules})
+        removed, = (c for c in self.result["changes"]
+                    if c["change"] == "removed")
+        self.assertEqual(removed["still_in"], ["Shared"])
+        self.assertEqual(self.result["lost"], [])
+        self.assertEqual(self.result["conflicts"], [])
+
+    # Access over all scopes
+
+    def test_precedence_across_scopes(self):
+        rules = {"allow": ["Edit(/src/**)", "Edit(/docs/**)"]}
+        self.write({"src/a.py": "", "docs/a.md": ""})
+        self.compare(
+            {"Shared": rules, "Global": {
+                "deny": [self.rule("Read", self.root / "src")]}},
+            {"Shared": rules}
+        )
+        lost = self.by_folder("lost")
+        self.assertEqual(set(lost), {str(self.root / "src")})
+        self.assertEqual(lost[str(self.root / "src")]["edit"]["now"],
+                         "blocked")
+        self.assertIn("Global", lost[str(self.root / "src")]["why_now"])
+
+    def test_removed_but_still_open_or_blocked(self):
+        folder = str(self.top / "shared")
+        folders = {"additionalDirectories": [folder]}
+        deny = {"deny": ["Read(/keys/**)"]}
+        self.compare(
+            {"Global": folders, "Shared": deny},
+            {"Global": folders, "Personal": {**folders, **deny}}
+        )
+        self.assertEqual(self.result["lost"], [])
+        self.assertEqual(
+            [c["still_in"] for c in self.result["changes"]
+             if c["change"] == "removed"], [["Shared"], ["Global"]]
+        )
+        self.assertEqual(self.result["conflicts"], [])
+
+        # A wider folder keeps it open, which is easy to miss.
+        wide = {"additionalDirectories": [str(self.top / "shared")]}
+        inner = {"additionalDirectories": [str(self.top / "shared" / "x")]}
+        self.compare({"Global": wide}, {"Global": wide, "Personal": inner})
+        self.assertIn(
+            ("removed, but still open", str(self.top / "shared" / "x")),
+            self.kinds()
+        )
+
+    def test_block_setting_counts_only_global_folders(self):
+        first, second = str(self.top / "one"), str(self.top / "two")
+        general = {"general": {"blockReadsOutsideWorkingDirectories": True}}
+        self.compare(
+            {"Global": {"additionalDirectories": [first], **general},
+             "Shared": {"additionalDirectories": [second]}},
+            {"Global": {"additionalDirectories": [first]},
+             "Shared": {"additionalDirectories": [second]}}
+        )
+        lost = self.by_folder("lost")
+        self.assertNotIn(first, lost)
+        self.assertEqual(lost[second]["read"]["now"], "blocked")
+        self.assertIn("global", lost[second]["why_now"])
+        self.assertIn(tool.EVERYWHERE_ELSE, lost)
+        self.assertIn(str(self.system_temp), lost)
+
+        # An allowed rule does not lift the block.
+        self.compare(
+            {"Global": {"allow": [self.rule("Read", first)], **general}},
+            {"Global": general}
+        )
+        self.assertIn(("new folder is still blocked", first), self.kinds())
+
+    @unittest.skipUnless(shutil.which("git"), "git is not installed")
+    def test_block_setting_trusts_an_untracked_personal_file(self):
+        folder = str(self.top / "one")
+        now = {
+            "Global": {"general": {
+                "blockWritesOutsideWorkingDirectories": True}},
+            "Personal": {"additionalDirectories": [folder]}
+        }
+        self.settings("Personal", {})
+        self.assertEqual(
+            self.compare(now, {})["folders_now"][0]["edit"], "blocked"
+        )
+        self.git("init", "-q")
+        self.assertEqual(
+            self.compare(now, {})["folders_now"][0]["edit"], "mode decides"
+        )
+        self.git("add", "-f", ".claude/settings.local.json")
+        self.assertEqual(
+            self.compare(now, {})["folders_now"][0]["edit"], "blocked"
+        )
+
+    def test_part_of_a_new_folder_is_blocked(self):
+        new = self.top / "data"
+        self.compare(
+            {"Global": {"additionalDirectories": [str(new)],
+                        "deny": [self.rule("Read", new / "private")]}}, {}
+        )
+        self.assertIn(("part of the new folder is blocked",
+                       str(new / "private")), self.kinds())
+        self.assertIn(("new folder does not exist", str(new)), self.kinds())
+
+    def test_new_rule_that_never_matches(self):
+        self.compare({"Personal": {"allow": ["Edit(C:\\Temp\\x)"]}}, {})
+        self.assertIn("rule never matches",
+                      [item["kind"] for item in self.result["conflicts"]])
+
+    # Guesses
+
+    def test_all_candidates_are_listed(self):
+        old = str(self.top / "cache")
+        new = [str(self.top / "fast" / ".cache"),
+               str(self.top / "big" / "build-cache"),
+               str(self.top / "photos")]
+        self.compare({"Global": {"additionalDirectories": new}},
+                     {"Global": {"additionalDirectories": [old]}})
+        move, = self.result["likely_moves"]
+        self.assertEqual({to["folder"] for to in move["to"]}, set(new[:2]))
+        self.assertTrue(move["guess"])
+
+    def test_unrelated_folders_are_not_paired(self):
+        self.compare(
+            {"Global": {"additionalDirectories": [str(self.top / "photos")]}},
+            {"Global": {"additionalDirectories": [str(self.top / "logs")]}}
+        )
+        self.assertEqual(self.result["likely_moves"], [])
+
+    # Mentions
+
+    def test_ways_to_write_the_temp_folder(self):
+        old = self.system_temp
+        lines = {
+            "%TEMP%\\x": True, "$TMPDIR/x": True, "$env:TEMP": True,
+            "import tempfile": True, "os.tmpdir()": True,
+            "${TMPDIR:-/tmp}": True, "/var/lib/tmpfiles": False,
+            "attempt": False, old.as_posix(): True,
+            str(old).replace("\\", "\\\\"): True,
+            old.as_posix() + "-2": False, "template": False,
+            "%TEMP%\\claude\\my-app\\x": False,
+        }
+        self.write({"run.txt": "\n".join(lines)})
+        self.compare(
+            {"Personal": {
+                "additionalDirectories": [str(old / "claude" / "my-app")]}},
+            {"Personal": {"additionalDirectories": [str(old)]}}
+        )
+        mention, = self.result["mentions"]
+        self.assertEqual(
+            mention["lines"],
+            [n for n, found in enumerate(lines.values(), 1) if found]
+        )
+
+    def test_home_and_relative_paths(self):
+        old = self.home / "old-out"
+        self.write({"a.md": "~/old-out/x\n../home/old-out\n~/old-outer\n",
+                    "deep/b.md": "../../home/old-out\n"})
+        self.compare({}, {"Global": {"additionalDirectories": ["~/old-out"]}})
+        self.assertEqual(set(self.by_folder("lost")), {str(old)})
+        self.assertEqual(
+            {m["file"]: m["lines"] for m in self.result["mentions"]},
+            {"/a.md": [1, 2], "/deep/b.md": [1]}
+        )
+
+    def test_folder_inside_the_project(self):
+        self.write({"src/a.py": "cache = 1\nopen('cache/x')\n",
+                    ".gitignore": "cache/\n", "b.sh": "ls ./cache\n",
+                    "c.md": "the cache is big, see src/cache/y\n"})
+        self.compare({"Shared": {"deny": ["Edit(/cache/**)"]}}, {})
+        self.assertEqual(
+            {m["file"]: m["lines"] for m in self.result["mentions"]},
+            {"/src/a.py": [2], "/.gitignore": [1], "/b.sh": [1]}
+        )
+
+    def test_closed_files_are_never_opened(self):
+        old = str(self.old_folder)
+        closed = [
+            ".env", "id_rsa", "secrets/notes.md", "node_modules/a/index.js",
+            "private/notes.md", ".claude/settings.json", ".mcp.json",
+            ".claude/worktrees/x/CLAUDE.md"
+        ]
+        self.write(dict.fromkeys(closed, f"{SECRET} {old}"))
+        self.write({"open.md": f"{SECRET} {old}"})
+        real = tool.read_text
+        opened = []
+
+        def read_text(path):
+            opened.append(Path(path).relative_to(self.root).as_posix())
+            return real(path)
+
+        with mock.patch.object(tool, "read_text", read_text):
+            self.compare(
+                {"Personal": {"deny": ["Read(/private/**)"]}},
+                {"Personal": {"additionalDirectories": [old],
+                              "deny": ["Read(/private/**)"]}}
+            )
+
+        self.assertEqual(opened, ["open.md"])
+        self.assertNotIn(SECRET, self.text)
+        self.assertIn("1 file", str(self.result["not_checked"]))
+
+    # Which old state
+
+    def test_old_file_wins_over_previous(self):
+        first = {"Shared": {"allow": ["Edit(/one/**)"]}}
+        second = {"Shared": {"allow": ["Edit(/two/**)"]}}
+        path = self.save(self.summary(first), "older.json")
+
+        self.compare(second, second)
+        self.assertEqual(self.result["compared_with"]["from"], "this session")
+        self.assertEqual(self.result["changes"], [])
+
+        self.compare(second, second, "--old", path)
+        self.assertIn("older.json", self.result["compared_with"]["from"])
+        self.assertEqual(len(self.result["changes"]), 2)
+
+    def test_nothing_to_compare_with(self):
+        new = str(self.top / "new")
+        self.compare({"Global": {"additionalDirectories": [new]}})
+        self.assertIsNone(self.result["compared_with"])
+        self.assertIn("--old", self.result["message"])
+        self.assertEqual(self.result["changes"], [])
+        self.assertEqual(self.result["conflicts"], [])
+        self.assertEqual(self.result["folders_now"][0]["folder"], new)
+
+    def test_unreadable_settings_are_not_removed_rules(self):
+        self.compare(
+            {"Shared": {"problem": "Not valid JSON"}},
+            {"Shared": {"allow": ["Edit(/src/**)"]}}
+        )
+        self.assertEqual(self.result["changes"], [])
+        self.assertEqual(self.result["lost"], [])
+        self.assertIn("Not valid JSON", str(self.result["not_checked"]))
+
+    def test_paths_to_check(self):
+        self.compare(
+            {"Shared": {"allow": ["Edit(/src/**)"], "deny": ["Read(*.log)"]}},
+            {}, "--path", "src/a.py", "--path", "x.log", "--path",
+            str(self.top / "elsewhere")
+        )
+        self.assertEqual(
+            [(p["read"], p["edit"]) for p in self.result["asked_paths"]],
+            [("allowed", "allowed"), ("blocked", "blocked"),
+             ("asks first", "asks first")]
+        )
+
+    # Trust
+
+    def test_stale_when_the_settings_differ(self):
+        now = {"Personal": {"allow": ["Edit(/src/**)"]}}
+        self.settings("Personal", {"allow": ["Edit(/src/**)", "Edit(/a/**)"]},
+                      env={"TOKEN": SECRET})
+        stale = self.compare(now, now)["stale"]
+        self.assertTrue(stale["stale"])
+        self.assertIn("Edit(/a/**)", str(stale["differences"]))
+        self.assertNotIn(SECRET, self.text)
+
+    def test_not_stale_with_other_spellings_and_hidden_text(self):
+        self.settings("Global", {
+            "allow": [f"Bash(API_KEY={SECRET} npm test)"],
+            "disableAutoMode": "disable", "defaultMode": "manual"
+        })
+        now = {"Global": {
+            "allow": ["Bash(API_KEY=[hidden] npm test)"],
+            "general": {"disableAutoMode": True, "defaultMode": "default"}
+        }}
+        self.assertFalse(self.compare(now, now)["stale"]["stale"])
+        self.assertIn("[hidden]", str(self.result["not_checked"]))
+        self.assertNotIn(SECRET, self.text)
+
+    def test_secrets_in_the_summary_itself_are_hidden(self):
+        self.compare({"Global": {"allow": [f"Bash(TOKEN={SECRET} x)"]}}, {})
+        self.assertNotIn(SECRET, self.text)
+
+    def test_other_project(self):
+        other = self.top / "other"
+        other.mkdir()
+        self.write({"a.md": str(self.old_folder)}, other)
+        path = self.save(self.summary({}, {"Personal": {
+            "additionalDirectories": [str(self.old_folder)]}}))
+        code, output = run("compare", path, "--project", other)
+        result = json.loads(output)
+        self.assertEqual(code, 0)
+        self.assertTrue(result["stale"]["stale"])
+        self.assertIn("another folder", str(result["stale"]["why"]))
+        self.assertEqual(result["mentions"], [])
+
+    def test_summary_from_another_system(self):
+        folder = "/home/sam/shop" if os.name == "nt" else "C:\\Sam\\shop"
+        old = "/tmp" if os.name == "nt" else "C:\\Temp"
+        self.compare(
+            {}, {"Personal": {"additionalDirectories": [old]}},
+            project={"name": "shop", "folder": folder}
+        )
+        self.assertEqual(self.result["changes"][0]["what"], old)
+        self.assertEqual(self.result["lost"], [])
+        self.assertIn("another system", str(self.result["not_checked"]))
+
+    def test_never_contacts_other_drives_or_networks(self):
+        folders = ["//server/share/temp"]
+
+        if os.name == "nt":
+            folders += ["\\\\server\\share\\x", "Q:\\server\\temp"]
+
+        real_stat, real_scan = os.lstat, os.scandir
+
+        def guard(real):
+            def call(path, *arguments, **options):
+                self.assertNotIn("server", str(path))
+                return real(path, *arguments, **options)
+            return call
+
+        with mock.patch.object(os, "lstat", guard(real_stat)), \
+                mock.patch.object(os, "scandir", guard(real_scan)):
+            self.compare(
+                {"Global": {"additionalDirectories": folders}},
+                {"Global": {"additionalDirectories":
+                            [folder + "-old" for folder in folders]}}
+            )
+
+        self.assertEqual(len(self.result["lost"]), len(folders))
+
+    def test_output_is_bounded(self):
+        self.write({f"d{n}.md": str(self.old_folder) + "\n" * 3
+                    for n in range(150)})
+        self.compare(
+            {"Global": {"allow": [f"Edit(//a{n}/{'x' * 900}/**)"
+                                  for n in range(1000)]}},
+            {"Global": {"additionalDirectories": [str(self.old_folder)]}}
+        )
+        self.assertLess(len(self.text), 200_000)
+        self.assertIn("Listed only", str(self.result["not_checked"]))
+
+    def test_slow_patterns_do_not_hang(self):
+        self.compare(
+            {"Global": {"deny": [f"Read(/{'*a' * 40}b/{'**/' * 40}c)",
+                                 f"Read(/{'*' * 200}b)"],
+                        "allow": [f"Edit(/{'a' * 200}/**)"]}}, {}
+        )
+
+    def test_rejects_other_files(self):
+        good = self.summary({})
+        settings = self.states()
+        broken = self.states(Global={"allow": "Bash"})
+        numbers = self.states(Global={"deny": [5]})
+
+        for data, message in (
+            ("{", "not valid JSON"), ("[" * 100000, "not valid JSON"),
+            ("[]", "object"), ('{"a": 1, "a": 2}', "twice"),
+            ({**good, "format": "claude-permission-manager/project"},
+             "import"),
+            ({**good, "format": "x"}, "format"),
+            ({**good, "version": 2}, "version"),
+            ({**good, "version": True}, "version"),
+            ({**good, "project": {"name": "x"}}, "project"),
+            ({**good, "project": {"name": "x", "folder": "a/b"}}, "full"),
+            ({**good, "settings": {}}, "settings"),
+            ({**good, "settings": []}, "settings"),
+            ({**good, "settings": settings[:1] + [3]}, "settings"),
+            ({**good, "settings": broken}, "allow"),
+            ({**good, "settings": numbers}, "deny"),
+            ({**good, "settings": [{**settings[0], "scope": "Other"}]},
+             "scope"),
+            ({**good, "previous": 3}, "previous"),
+            ({**good, "previous": {"from": "x", "time": None}}, "previous"),
+            (" " * (tool.MAX_SUMMARY_SIZE + 1), "too large"),
+        ):
+            with self.subTest(message=message, data=str(data)[:60]):
+                code, output = run("compare", self.save(data), "--project",
+                                   self.root)
+                self.assertEqual(code, 1, output)
+                self.assertIn("ERROR", output)
+                self.assertIn(message, output)
+
+        self.assertEqual(run("compare", self.top / "missing.json",
+                             "--project", self.root)[0], 1)
+        self.assertEqual(run("compare", self.save(good), "--project",
+                             self.top / "missing")[0], 2)
+
+    def test_skill_explains_the_summary(self):
+        text = (SKILL / "SKILL.md").read_text("utf-8")
+        text += (SKILL / "references" / "exported-summary.md").read_text(
+            "utf-8"
+        )
+
+        for word in (*self.compare({}), tool.SUMMARY_FORMAT):
+            self.assertIn(word, text)
 
 
 class Check(FolderTestCase):

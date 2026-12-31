@@ -143,7 +143,7 @@ class SmallestWindow(AppTestCase):
     def test_scope_presets_and_preview_stay_visible(self):
         app = self.open_app()
         app.set_theme("Dark")
-        app.location.set("P:\\a long folder name" * 8)
+        app.context_details.set("P:\\a long folder name" * 3)
         app.geometry("{}x{}".format(*app.minsize()))
         app.deiconify()
         app.update()

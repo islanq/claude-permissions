@@ -35,8 +35,9 @@ On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, 
 
 - **Current permissions** lists every rule with its real path. Search it, sort it, and find rules that have no effect.
 - **File types** covers groups such as photos, documents or files with passwords.
-- **Choose files...** and **Add path...** set permissions for single files, or for a drive that is not connected.
+- **Choose files...** and **Add path...** set permissions for single files, several files and folders at once, or a drive that is not connected.
 - **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
+- **File > Export permissions summary...** saves what applies to a project now and before, so that Claude can catch up with your changes.
 - **File > Import project permissions...** opens suggestions for one project, made by the skill below.
 - **Help** (F1) explains the rules in plain words, with a link to the official docs beside each fact.
 
@@ -79,6 +80,14 @@ Then ask in your own words, in a new Claude session:
 
 Claude answers whether the rules are too open, too strict or fine, and writes a JSON file with what to add. Import that file in the app and review it like any other change. The skill never changes your settings, never opens files that look like secrets, and an imported file can never allow commands or loosen a rule you have.
 
+### After you change permissions
+
+An agent that already works in the project may still use the old folders. Choose **File > Export permissions summary...** and tell Claude:
+
+> My permissions changed. Use the project-permissions skill with shop.permissions-summary.json.
+
+For example, if you replaced access to your temp folder with `C:\temp\claude\shop`, Claude learns that temporary files probably belong there now, checks what still uses the old folder, and gives you a short report with anything that is unresolved.
+
 ## What rules cannot do
 
 Rules cover Claude's own file tools. They do not fully cover shell commands or other programs that Claude starts. For stronger limits, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or a separate computer or container.
@@ -103,7 +112,8 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_theme.py`, `claude_icons.py` | Colors for light and dark, and the icons, which are drawn in code |
 | `claude_menus.py` | The menu bar |
 | `claude_help.py`, `claude_diagrams.py` | Help texts with their sources, and the diagrams in them |
-| `claude_import.py` | Reading project files |
+| `claude_import.py`, `claude_export.py` | Reading suggestions, and writing permission summaries |
+| `claude_picker.py` | The window to browse for several files and folders |
 | `skills/project-permissions/` | The skill, its script and its advice per type of project |
 
 To change a color, edit `LIGHT` and `DARK` in `claude_theme.py`. A test checks that text stays readable. To change a word everywhere, edit `claude_settings.py`.

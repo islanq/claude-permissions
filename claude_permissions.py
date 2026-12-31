@@ -15,9 +15,13 @@ from tkinter import ttk, filedialog, messagebox
 import claude_theme
 
 from claude_dialogs import GeneralSettingsDialog, HelpView, HelpWindow
+from claude_export import (
+    build_summary, previous_state, read_summary, snapshot
+)
 from claude_help import DOCS_MENU, TOPICS
 from claude_import import check_locations, merge_import, read_import
 from claude_menus import MenuBar
+from claude_picker import PathPicker
 from claude_rules import (
     BLOCK_READS,
     DIRECTORIES,
@@ -57,10 +61,19 @@ from claude_views import (
 
 # Backups kept for each settings file.
 BACKUP_LIMIT = 10
+BACKUP_TIME = "%Y%m%d-%H%M%S-%f"
 
 SETTINGS = {
     "Personal": "settings.local.json",
     "Shared": "settings.json",
+}
+
+
+# Who the settings in each scope are for.
+REACH = {
+    "Global": "Applies to you, in all your projects",
+    "Personal": "Applies only to you, in this project",
+    "Shared": "Applies to everyone who works on this project",
 }
 
 
@@ -108,25 +121,47 @@ def read_settings(path):
     return raw, data
 
 
-def back_up(path):
-    """Copy settings outside the project and keep only recent copies."""
+def backup_folder(path):
+    """Return where the copies of a settings file are."""
 
     # The hash separates projects that share a folder name.
     project = path.parent.parent
     digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:10]
 
-    folder = (
+    return (
         user_folder()
         / "permission-manager-backups"
         / f"{project.name or 'root'}-{digest}"
     )
+
+
+def back_up(path):
+    """Copy settings outside the project and keep only recent copies."""
+
+    folder = backup_folder(path)
     folder.mkdir(parents=True, exist_ok=True)
 
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    timestamp = datetime.now().strftime(BACKUP_TIME)
     shutil.copy2(path, folder / f"{path.name}.{timestamp}.bak")
 
     for old in sorted(folder.glob("*.bak"))[:-BACKUP_LIMIT]:
         old.unlink()
+
+
+def last_backup(path):
+    """Return the newest copy of a settings file as (time, copy), or None."""
+
+    for copy in sorted(backup_folder(path).glob("*.bak"), reverse=True):
+        try:
+            return datetime.strptime(copy.suffixes[-2][1:], BACKUP_TIME), copy
+        except (IndexError, ValueError):
+            continue
+
+    return None
+
+
+def timestamp_text(time):
+    return time.astimezone().isoformat(timespec="seconds")
 
 
 def preview_text(changes):
@@ -167,7 +202,13 @@ class PermissionManager(tk.Tk):
         # Denials the user chose to keep despite the access warning.
         self.kept_rules = set()
 
-        self.location = tk.StringVar(
+        # The permissions of each settings file when it was first opened.
+        self.first_seen = {}
+        self.started = datetime.now()
+
+        # Shown large in the header: where the user is working.
+        self.context = tk.StringVar(value="No project open")
+        self.context_details = tk.StringVar(
             value="Open a project folder to begin."
         )
         self.config = tk.StringVar(value="Personal")
@@ -242,6 +283,10 @@ class PermissionManager(tk.Tk):
         file_menu.add_command(
             label="Import project permissions...",
             command=self.import_permissions
+        )
+        file_menu.add_command(
+            label="Export permissions summary...",
+            command=self.export_permissions
         )
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.destroy)
@@ -326,11 +371,31 @@ class PermissionManager(tk.Tk):
         header = ttk.Frame(self, padding=15)
         header.pack(fill="x")
 
-        ttk.Label(
-            header,
+        title = ttk.Frame(header)
+        title.pack(fill="x")
+
+        self.title_label = ttk.Label(
+            title,
             text="Claude Permission Manager",
             style="Title.TLabel"
-        ).pack(anchor="w")
+        )
+        self.title_label.pack(side="left", anchor="n")
+
+        context = ttk.Frame(title)
+        context.pack(side="right")
+
+        self.context_labels = [
+            ttk.Label(
+                context, textvariable=self.context, style="Context.TLabel"
+            ),
+            ttk.Label(
+                context, textvariable=self.context_details,
+                style="Muted.TLabel"
+            )
+        ]
+
+        for label in self.context_labels:
+            label.pack(anchor="e")
 
         toolbar = ttk.Frame(header)
         toolbar.pack(fill="x", pady=(12, 0))
@@ -376,11 +441,8 @@ class PermissionManager(tk.Tk):
         ).pack(side="left")
 
         ttk.Label(
-            toolbar,
-            textvariable=self.location
-        ).pack(side="left", padx=12, fill="x", expand=True)
-
-        ttk.Label(toolbar, text="Settings scope").pack(side="left")
+            toolbar, text="Settings scope"
+        ).pack(side="left", padx=(12, 0))
 
         config_box = ttk.Combobox(
             toolbar,
@@ -609,6 +671,12 @@ class PermissionManager(tk.Tk):
             command=self.view_json
         ).pack(side="right")
 
+        ttk.Button(
+            buttons,
+            text="Export summary...",
+            command=self.export_permissions
+        ).pack(side="right", padx=5)
+
         self.rules = RulesView(self.overview, self.group_title)
         self.rules.pack(fill="both", expand=True)
 
@@ -621,8 +689,6 @@ class PermissionManager(tk.Tk):
             return
 
         self.project = Path(folder).resolve()
-        self.location.set(str(self.project))
-
         self.show_project()
         self.reload_settings()
         self.tabs.select(0)
@@ -698,8 +764,28 @@ class PermissionManager(tk.Tk):
             self.set_checked(item, False)
 
     def open_manual_dialog(self):
-        dialog = ManualEntryDialog(self, self.add_manual_path)
+        dialog = ManualEntryDialog(
+            self, self.add_manual_path, self.open_picker
+        )
         claude_theme.style_widgets(dialog, self.palette)
+
+    def browse_places(self):
+        """Name the folders that browsing for paths starts from."""
+
+        places = [("Your user folder", Path.home())]
+
+        if not self.global_mode and self.project:
+            places.insert(0, (f"This project: {self.project.name}",
+                              self.project))
+
+        return places
+
+    def open_picker(self, dialog, on_choose):
+        picker = PathPicker(
+            dialog, self.browse_places(), self.check_images, is_link,
+            on_choose
+        )
+        claude_theme.style_widgets(picker, self.palette)
 
     def add_manual_path(self, text, folder=True):
         """Add a typed path to the tree and check it."""
@@ -903,6 +989,8 @@ class PermissionManager(tk.Tk):
             return
 
         path = self.settings_file()
+        self.show_context()
+        self.remember_permissions()
 
         self.settings_path = None
         self.data = {}
@@ -926,6 +1014,24 @@ class PermissionManager(tk.Tk):
         self.update_folder_summary()
         self.update_preview()
 
+    def show_context(self):
+        """Say in the header and title which settings are being edited."""
+
+        scope = self.config.get()
+
+        if self.settings_file() == user_folder() / "settings.json":
+            self.context.set("Global settings")
+            self.context_details.set(REACH["Global"])
+            self.title("Global settings - Claude Permission Manager")
+            return
+
+        name = self.project.name or str(self.project)
+        self.context.set(f"{shorten(name, 26)}: {scope} settings")
+        self.context_details.set(
+            f"{shorten(str(self.project), 56)}   •   {REACH[scope]}"
+        )
+        self.title(f"{name} ({scope}) - Claude Permission Manager")
+
     def validate_destination(self, path):
         for item in (path.parent, path):
             if is_link(item) or item.resolve() != item:
@@ -933,11 +1039,8 @@ class PermissionManager(tk.Tk):
                     "Settings files behind links are not supported."
                 )
 
-    def load_sources(self, data):
-        """Load every settings file, using data for the open one.
-
-        Returns the sources and a message for each unreadable file.
-        """
+    def settings_files(self):
+        """List the files that apply here, as (scope, path, base)."""
 
         files = [("Global", user_folder() / "settings.json", user_folder())]
 
@@ -947,17 +1050,22 @@ class PermissionManager(tk.Tk):
                 for label, name in SETTINGS.items()
             ]
 
+        # The home folder can itself be opened as a project.
+        return [
+            file for index, file in enumerate(files)
+            if file[1] not in [path for _, path, _ in files[:index]]
+        ]
+
+    def load_sources(self, data):
+        """Load every settings file, using data for the open one.
+
+        Returns the sources and a message for each unreadable file.
+        """
+
         sources = []
         problems = []
-        seen = set()
 
-        for label, path, base in files:
-            # The home folder can itself be opened as a project.
-            if path in seen:
-                continue
-
-            seen.add(path)
-
+        for label, path, base in self.settings_files():
             try:
                 settings = (
                     data if path == self.settings_path
@@ -1158,6 +1266,128 @@ class PermissionManager(tk.Tk):
             intro=self.describe_import(name, imported, kept),
             reasons=imported.reasons
         )
+
+    def remember_permissions(self):
+        """Keep the permissions from before any change in this session."""
+
+        for scope, path, _ in self.settings_files():
+            if path not in self.first_seen:
+                entry = snapshot(scope, path, read_settings)
+
+                if "problem" not in entry:
+                    self.first_seen[path] = entry
+
+    def last_change(self, settings):
+        """Return the permissions from before the newest saved change."""
+
+        copies = [
+            (*backup, index) for index, (_, path, _) in enumerate(
+                self.settings_files()
+            ) if (backup := last_backup(path))
+        ]
+
+        if not copies:
+            return None
+
+        time, copy, index = max(copies)
+        scope, path, _ = self.settings_files()[index]
+        before = snapshot(scope, path, lambda _: read_settings(copy))
+
+        if "problem" in before:
+            return None
+
+        return {
+            "from": "last change", "time": timestamp_text(time),
+            "settings": [*settings[:index], before, *settings[index + 1:]]
+        }
+
+    def export_permissions(self):
+        """Save the permissions of the open project for Claude to read."""
+
+        if self.global_mode:
+            self.open_project()
+
+        if self.global_mode or self.project is None:
+            return
+
+        name = filedialog.asksaveasfilename(
+            title="Export permissions summary",
+            initialdir=self.project,
+            initialfile=(
+                f"{self.project.name or 'project'}.permissions-summary.json"
+            ),
+            defaultextension=".json",
+            filetypes=(("JSON files", "*.json"),)
+        )
+
+        if not name:
+            return
+
+        target = Path(name)
+        files = self.settings_files()
+
+        try:
+            if target.resolve() in [path for _, path, _ in files]:
+                raise ValueError(
+                    "This is a settings file. Choose another name."
+                )
+
+            settings = [
+                snapshot(scope, path, read_settings)
+                for scope, path, _ in files
+            ]
+            previous = previous_state(
+                settings, self.earlier_export(target), (
+                    {
+                        "from": "this session",
+                        "time": timestamp_text(self.started),
+                        "settings": [
+                            self.first_seen.get(path, entry)
+                            for (_, path, _), entry in zip(files, settings)
+                        ]
+                    },
+                    self.last_change(settings)
+                )
+            )
+            target.write_text(json.dumps(
+                build_summary(
+                    self.project, timestamp_text(datetime.now()), settings,
+                    previous
+                ), indent=2, ensure_ascii=False
+            ) + "\n", encoding="utf-8")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Cannot export the summary", str(error))
+            return
+
+        self.status.set(f"Exported: {target}")
+        messagebox.showinfo(
+            "Summary exported",
+            f"{target}\n\n"
+            + (
+                "It includes the older permissions, so Claude can see what "
+                "changed." if previous else
+                "There are no older permissions to compare with yet. Export "
+                "to the same file after your next change."
+            )
+            + "\n\nIn the project, tell Claude: \"My permissions changed. "
+            f"Use the project-permissions skill with {target.name}.\"\n\n"
+            "The file has folder names from your computer, so check it before "
+            "you share it."
+        )
+
+    def earlier_export(self, target):
+        """Read the summary that will be replaced, if it is from here."""
+
+        if not target.exists():
+            return None
+
+        try:
+            earlier = read_summary(target)
+        except ValueError:
+            return None
+
+        same = earlier["project"].get("folder") == str(self.project)
+        return earlier if same else None
 
     def describe_import(self, name, imported, kept):
         source = f" for {imported.project}" if imported.project else ""
