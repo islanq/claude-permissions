@@ -12,7 +12,7 @@ from claude_rules import (
     directory_key, general_settings
 )
 from claude_settings import DIRECTORY_DOCS, MODE_DOCS, MODES, OPTIONS
-from claude_theme import UI_FONT, ScrolledText
+from claude_theme import UI_FONT, ScrolledText, primary_button
 from claude_views import doc_link, make_modal
 
 
@@ -267,7 +267,7 @@ class GeneralSettingsDialog(tk.Toplevel):
         bar.pack(fill="x", pady=(14, 0))
 
         ttk.Button(bar, text="Help", command=on_help).pack(side="left")
-        ttk.Button(
+        primary_button(
             bar, text="Review changes...", command=self.review
         ).pack(side="right")
         ttk.Button(

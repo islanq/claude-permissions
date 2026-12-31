@@ -180,6 +180,8 @@ Do not rely on rules alone to protect secrets from programs you let Claude run.
     Topic("Import project permissions", """
 File > Import project permissions adds suggested rules for one project from a JSON file. The project-permissions skill can make such a file: ask Claude to suggest permissions for a project folder.
 
+You can also ask it to look at the rules you have. For example: "This is our project folder. I feel like our permissions are too permissive, but I'm not sure. What are the best practices for this type of project?"
+
 # What happens
 1. If no project is open, you choose its folder.
 2. You choose the JSON file.

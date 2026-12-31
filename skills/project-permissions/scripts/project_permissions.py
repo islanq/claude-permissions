@@ -1,9 +1,11 @@
-"""Gather evidence about a project's folders, and check a permissions file.
+"""Gather evidence about a project, and review or check its permissions.
 
     python project_permissions.py scan <folder>
+    python project_permissions.py review <folder>
     python project_permissions.py check <file.json> --project <folder>
 
-"scan" only reads. It names possible secret files but never opens them.
+"scan" and "review" only read. They name possible secret files but never open
+them. "review" also reads the permissions in Claude Code's settings files.
 """
 
 import argparse
@@ -1001,16 +1003,27 @@ def show(result):
     print("{\n" + ",\n".join(lines) + "\n}")
 
 
-def scan(folder, max_entries, max_seconds):
+def project_folder(folder):
+    """Return the full path, or explain why it cannot be used."""
+
     root = Path(folder).resolve()
 
     if not root.is_dir():
         print(f"ERROR: There is no such folder: {root}")
-        return 2
+        return None
 
     if root == Path(root.anchor) or same_or_inside(Path.home(), root):
         print("ERROR: This is a whole drive or home folder, not a project. "
               "Choose one project folder.")
+        return None
+
+    return root
+
+
+def scan(folder, max_entries, max_seconds):
+    root = project_folder(folder)
+
+    if not root:
         return 2
 
     show(Scan(root, max_entries, max_seconds).run())
@@ -1315,16 +1328,637 @@ def check(file, project):
     return 0
 
 
+# ---------------------------------------------------------------------- Review
+
+# A name that no real file has: a rule that matches it covers a whole folder.
+PROBE = "any-name-~/any-name-~"
+
+SHELLS = ("Bash", "PowerShell", "Monitor")
+
+# Programs that run whatever text follows them.
+RUNS_ANYTHING = (
+    "bash", "sh", "zsh", "cmd", "powershell", "pwsh", "python", "python3",
+    "py", "node", "deno", "bun", "ruby", "perl", "php", "npx", "bunx", "uvx",
+    "env", "xargs", "eval", "exec", "ssh", "npm exec", "pnpm exec",
+    "pnpm dlx", "yarn dlx", "uv run", "poetry run", "docker run",
+    "docker exec", "devbox run", "mise exec", "direnv exec", "wsl",
+)
+
+# Programs whose every subcommand is allowed when only a * follows.
+MANY_USES = (
+    "git", "npm", "pnpm", "yarn", "pip", "cargo", "docker", "gh", "make",
+    "kubectl", "terraform", "aws", "gcloud", "az",
+)
+
+# Commands that are hard to undo or that reach other people.
+CONSEQUENCES = {
+    "deletes files": ("rm", "del", "rmdir", "rd", "Remove-Item", "git clean",
+                      "git reset"),
+    "publishes your work": (
+        "git push", "npm publish", "pnpm publish", "yarn publish",
+        "cargo publish", "twine upload", "docker push", "gh release",
+        "gh pr merge",
+    ),
+    "changes running systems": (
+        "terraform apply", "terraform destroy", "kubectl apply",
+        "kubectl delete", "helm install", "helm upgrade", "pulumi up",
+        "cdk deploy",
+    ),
+    "can send files to any website": ("curl", "wget", "scp", "rsync"),
+    "runs with full rights on this computer": ("sudo", "su", "runas"),
+}
+
+# Text in a command that is probably a password or key.
+SECRET_TEXT = re.compile(
+    r"""((?:token|secret|passw(?:or)?d|api[_-]?key)["']?\s*[=:]\s*|"""
+    r"""bearer\s+|basic\s+(?=\S{12}))["']?[^\s"')*]+|"""
+    r"""\b(?:sk|ghp|gho|github_pat|glpat|xox[a-z]|AKIA)[-_A-Za-z0-9]{12,}""",
+    re.I
+)
+
+# Folders where a change has effects beyond the project's own code.
+SENSITIVE_ROLES = {
+    "ci": "automatic builds", "hooks": "programs that git starts by itself",
+    "migrations": "the database", "deployment": "running systems",
+    "secrets": "passwords or keys",
+}
+
+MODES_TOO_OPEN = {
+    "bypassPermissions": "New sessions skip nearly all permission checks. "
+                         "Only fit for an isolated computer without "
+                         "anything valuable on it.",
+}
+MODES_TOO_STRICT = {
+    "dontAsk": "Claude refuses everything that is not allowed beforehand, "
+               "without asking you.",
+    "plan": "Every session starts by planning only. Claude changes files "
+            "after you approve a plan.",
+}
+
+
+class SettingsFile:
+    """The parts of one settings file that decide permissions."""
+
+    def __init__(self, scope, path, base):
+        self.scope = scope
+        self.path = path
+        self.base = base            # Where rules that start with / begin.
+        self.found = False
+        self.problem = None
+        self.rules = []             # (state, rule)
+        self.folders = []
+        self.general = {}
+        self.read()
+
+    def read(self):
+        try:
+            data = json.loads(self.path.read_bytes().decode("utf-8-sig"))
+            self.found = True
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            self.found = True
+            self.problem = f"Could not read it: {error.strerror}"
+            return
+        except (ValueError, RecursionError):
+            self.found = True
+            self.problem = "It is not valid JSON, so Claude cannot use it."
+            return
+
+        permissions = data.get("permissions", {}) if isinstance(data, dict) \
+            else None
+
+        if not isinstance(permissions, dict):
+            self.problem = "Its permissions are not in the right form."
+            return
+
+        for name in (*STATES, FOLDERS):
+            values = permissions.get(name, [])
+
+            if not isinstance(values, list) or not all(
+                isinstance(value, str) for value in values
+            ):
+                self.problem = f'"{name}" must be a list of texts.'
+            elif name == FOLDERS:
+                self.folders = values
+            else:
+                self.rules += [(name, rule) for rule in values]
+
+        for name in (
+            "defaultMode", BLOCK_READS, "blockWritesOutsideWorkingDirectories",
+            "disableBypassPermissionsMode", "disableAutoMode"
+        ):
+            value = permissions.get(name, data.get(name))
+
+            if isinstance(value, (str, bool)):
+                self.general[name] = value
+
+        sandbox = data.get("sandbox")
+
+        if isinstance(sandbox, dict) and "enabled" in sandbox:
+            self.general["sandbox.enabled"] = sandbox["enabled"] is True
+
+    def describe(self):
+        result = {
+            "scope": self.scope, "path": str(self.path).replace("\\", "/"),
+            "found": self.found
+        }
+
+        if self.problem:
+            result["problem"] = self.problem
+        if self.general:
+            result["general"] = self.general
+
+        return result
+
+
+def hide_secrets(rule):
+    return SECRET_TEXT.sub(lambda match: (match[1] or "") + "[hidden]", rule)
+
+
+def split_rule(rule):
+    """Return (tool, details). Details are None for every use of a tool."""
+
+    match = re.fullmatch(r"([^()]+)(?:\((.*)\))?", rule, re.DOTALL)
+
+    if not match:
+        return rule, None
+
+    return match[1], None if match[2] in (None, "", "*") else match[2]
+
+
+def slashed(path):
+    """Write a path the way rules do: C:\\Users becomes /c/Users."""
+
+    drive, rest = os.path.splitdrive(str(path))
+    rest = rest.replace("\\", "/") if os.name == "nt" else rest
+    return (f"/{drive[0].lower()}" if drive[1:] == ":" else drive) + rest
+
+
+def rule_regex(state, details, base, project):
+    """Return a pattern for the paths that a Read or Edit rule matches."""
+
+    if details is None:
+        return re.compile(".*", re.DOTALL)
+
+    if details.startswith("//"):
+        start, rest = "", details[2:]
+    elif details.startswith("~/") or details == "~":
+        start, rest = slashed(Path.home()), details[2:]
+    elif details.startswith("/"):
+        start, rest = slashed(base), details[1:]
+    else:
+        start, rest = slashed(project), details.removeprefix("./")
+
+        # A bare name matches at any depth. So does name/** when it blocks
+        # or asks, but not when it allows.
+        if "/" not in rest.rstrip("/") or (
+            state != "allow" and re.fullmatch(r"[^/*?]+/\*\*", details)
+        ):
+            rest = "**/" + rest
+
+    text = re.escape(start.rstrip("/"))
+
+    for part in filter(None, rest.split("/")):
+        if part == "**":
+            text += "(?:/[^/]+)*"
+        else:
+            text += "/" + re.escape(part).replace(
+                r"\*", "[^/]*"
+            ).replace(r"\?", "[^/]")
+
+    # What matches a folder also covers everything inside it.
+    return re.compile(
+        text + "(?:/.*)?", re.I if os.name == "nt" else re.NOFLAG
+    )
+
+
+class Review:
+    """Compares the current permissions with what a project holds."""
+
+    def __init__(self, project, found):
+        self.project = Path(project)
+        self.found = found          # The result of a scan.
+        self.too_open = []
+        self.too_strict = []
+        self.no_effect = []
+        self.not_checked = [
+            "Rules that an organization manages, and rules given for one "
+            "session only.",
+            "Hooks, plugins and MCP servers, which can also allow or block."
+        ]
+        self.files = self.settings_files()
+        self.patterns = []          # (state, rule, scope, tool, regex)
+
+        for file in self.files:
+            for state, rule in file.rules:
+                tool, details = split_rule(rule)
+
+                if (details or "").startswith("!"):
+                    self.not_checked.append(
+                        f"{file.scope}: {rule} makes an exception, which "
+                        "this review does not take into account."
+                    )
+                elif tool in ("Read", "Edit"):
+                    self.patterns.append((
+                        state, rule, file.scope, tool,
+                        rule_regex(state, details, file.base, self.project)
+                    ))
+
+    def settings_files(self):
+        override = os.environ.get("CLAUDE_CONFIG_DIR")
+        user = Path(override) if override else Path.home() / ".claude"
+        local = Path(".claude", "settings.local.json")
+        files = [
+            SettingsFile("Global", user / "settings.json", user),
+            SettingsFile(
+                "Shared", self.project / ".claude" / "settings.json",
+                self.project
+            ),
+            SettingsFile("Personal", self.project / local, self.project),
+        ]
+
+        # Claude Code keeps personal approvals at the top of the repository.
+        top = next((
+            folder for folder in (self.project, *self.project.parents)
+            if (folder / ".git").exists()
+        ), self.project)
+
+        if top not in (self.project, Path.home()) and (top / local).exists():
+            files.append(SettingsFile("Personal", top / local, self.project))
+
+        return files
+
+    def access(self, tool, path):
+        """Return (state, rule, scope) for a path, or None without a rule."""
+
+        for wanted in ("deny", "ask", "allow"):
+            for state, rule, scope, rule_tool, regex in self.patterns:
+                # Blocked reading also blocks editing.
+                same = rule_tool == tool or (
+                    state == "deny" and rule_tool == "Read"
+                )
+
+                if state == wanted and same and regex.fullmatch(path):
+                    return state, rule, scope
+
+        return None
+
+    def note(self, findings, scope, what, why):
+        item = {"scope": scope, "what": hide_secrets(what), "why": why}
+
+        if item not in findings:
+            findings.append(item)
+
+    def run(self):
+        for file in self.files:
+            for state, rule in file.rules:
+                if self.check_form(file, rule) or self.check_overridden(
+                    file, state, rule
+                ):
+                    continue
+
+                if state == "allow":
+                    self.check_allowed(file, rule)
+                else:
+                    self.check_restricted(file, state, rule)
+
+            self.check_folders(file)
+
+        self.check_mode()
+        self.check_secrets()
+        self.check_project_folders()
+        return self.result()
+
+    def check_form(self, file, rule):
+        """Report rules that never match. Return whether this is one."""
+
+        tool, details = split_rule(rule)
+        better = OTHER_FILE_TOOLS.get(tool.lower())
+        why = None
+
+        if details and better and tool not in ("Read", "Edit"):
+            why = f"{tool} rules with a path never match. Use {better}(...)."
+        elif tool in ("Read", "Edit") and details:
+            if "\\" in details or re.match(r"[A-Za-z]:", details):
+                why = "Windows paths do not match. Write C:\\Folder as " \
+                      "//c/Folder/**."
+            elif (
+                file.scope == "Global" and details.startswith("/")
+                and not details.startswith("//")
+            ):
+                why = "In the global settings, a path that starts with one " \
+                      "/ is inside Claude's own settings folder, not a " \
+                      "project."
+
+        if why:
+            self.note(self.no_effect, file.scope, rule, why)
+
+        return bool(why)
+
+    def check_overridden(self, file, state, rule):
+        """Report rules that a stronger one makes pointless.
+
+        Return whether this is one.
+        """
+
+        tool, details = split_rule(rule)
+        stronger = STATES[STATES.index(state) + 1:]
+
+        for other in self.files:
+            for other_state, other_rule in other.rules:
+                if other_state in stronger and other_rule == rule:
+                    self.note(
+                        self.no_effect, file.scope, rule,
+                        f"The same rule is also in {other_state} "
+                        f"({other.scope}), which wins over {state}."
+                    )
+                    return True
+
+        # Compare paths only for rules about one file or whole folder.
+        if tool not in ("Read", "Edit") or not details or re.search(
+            r"[*?\[]", re.sub(r"/\*\*?$", "", details)
+        ) or not details.startswith(("/", "~/")):
+            return False
+
+        plain = re.sub(r"/\*\*?$", "", details)
+        start = "" if plain.startswith("//") else (
+            slashed(Path.home()) if plain.startswith("~")
+            else slashed(file.base)
+        )
+        path = start + "/" + plain.lstrip("~/")
+
+        if plain != details:
+            path += "/" + PROBE
+
+        winner = self.access(tool, path)
+
+        if not winner or winner[0] not in stronger:
+            return False
+
+        self.note(
+            self.no_effect, file.scope, rule,
+            f"{winner[1]} is in {winner[0]} ({winner[2]}), which wins."
+        )
+        return True
+
+    def reach(self, regex):
+        """Name the widest place that a pattern covers completely."""
+
+        for name, folder in (
+            ("the whole drive", self.project.anchor),
+            ("your whole user folder", Path.home()),
+            ("the whole project", self.project)
+        ):
+            if regex.fullmatch(f"{slashed(folder).rstrip('/')}/{PROBE}"):
+                return name
+
+        return None
+
+    def check_allowed(self, file, rule):
+        tool, details = split_rule(rule)
+
+        if SECRET_TEXT.search(rule):
+            self.note(
+                self.too_open, file.scope, rule,
+                "The rule itself seems to hold a password or key. Remove "
+                "the rule and replace that password or key."
+            )
+            return
+
+        why = None
+
+        if tool in SHELLS:
+            why = command_risk(details)
+        elif tool in ("Read", "Edit"):
+            # Edit(*) stays inside the project, unlike Edit.
+            where = "the whole project" if rule.endswith("(*)") else (
+                self.reach(rule_regex(
+                    "allow", details, file.base, self.project
+                ))
+            )
+
+            # Claude can read the project without any rule.
+            if where and (tool, where) != ("Read", "the whole project"):
+                verb = "read" if tool == "Read" else "change"
+                why = f"Claude can {verb} anything in {where} without asking."
+        elif tool == "WebFetch" and details in (None, "domain:*"):
+            why = "Claude can open any website without asking. A page can " \
+                  "hold instructions meant to mislead Claude."
+        elif tool.startswith("mcp__") and (
+            tool.endswith("*") or tool.count("__") == 1
+        ):
+            why = "Allows every tool of this MCP server, including ones it " \
+                  "adds later."
+
+        if why:
+            self.note(self.too_open, file.scope, rule, why)
+
+    def check_restricted(self, file, state, rule):
+        """Report restrictions that stop ordinary work in the project."""
+
+        tool, details = split_rule(rule)
+
+        if tool in ("Bash", "PowerShell") and details is None:
+            self.note(
+                self.too_strict, file.scope, rule,
+                "Claude cannot run any command, so no tests or builds."
+                if state == "deny" else
+                "Claude asks before every command, even harmless ones."
+            )
+
+    def check_folders(self, file):
+        for folder in file.folders:
+            home, project = str(Path.home()), str(self.project)
+            place = re.sub(r"^~(?=$|[/\\])", lambda _: home, folder)
+            target = os.path.normpath(os.path.join(project, place))
+
+            # A folder that holds the project also holds its neighbors.
+            if (
+                is_broad(target) or same_or_inside(home, target)
+                or same_or_inside(project, target)
+                and not same_or_inside(target, project)
+            ):
+                self.note(
+                    self.too_open, file.scope, folder,
+                    "This additional folder is very wide. Claude can use "
+                    "everything in it like the project."
+                )
+
+    def check_mode(self):
+        """Judge the mode that new sessions start in."""
+
+        effective = None
+
+        for file in reversed(self.files):
+            mode = file.general.get("defaultMode")
+
+            if not mode:
+                continue
+
+            if file.scope != "Global" and mode in ("bypassPermissions",
+                                                    "auto"):
+                self.note(
+                    self.no_effect, file.scope, f"defaultMode: {mode}",
+                    "Claude Code uses this mode only from the global settings."
+                )
+            elif not effective:
+                effective = mode, file.scope
+
+        if not effective:
+            return
+
+        mode, scope = effective
+
+        for modes, findings in (
+            (MODES_TOO_OPEN, self.too_open),
+            (MODES_TOO_STRICT, self.too_strict)
+        ):
+            if mode in modes:
+                self.note(findings, scope, f"defaultMode: {mode}", modes[mode])
+
+    def check_secrets(self):
+        for secret in self.found["possible_secrets"]:
+            path = secret["path"]
+            access = self.access("Read", slashed(self.project) + path)
+
+            if secret_kind(posixpath.basename(path)) and (
+                not access or access[0] == "allow"
+            ):
+                self.note(
+                    self.too_open, "Project", path,
+                    "Its name nearly always means passwords or keys, and no "
+                    "rule stops Claude from reading it."
+                )
+
+    def check_project_folders(self):
+        work = [("", "source")] if self.found["files_at_top"] else []
+        work += [
+            (folder["path"], folder["role"])
+            for folder in self.found["folders"]
+        ]
+
+        for path, role in work:
+            probe = f"{slashed(self.project)}{path}/{PROBE}"
+            edit = self.access("Edit", probe)
+
+            if not edit:
+                continue
+
+            state, rule, scope = edit
+
+            if role in SENSITIVE_ROLES and state == "allow":
+                self.note(
+                    self.too_open, "Project", path,
+                    f"{rule} ({scope}) lets Claude change it without asking. "
+                    f"Changes there can affect {SENSITIVE_ROLES[role]}."
+                )
+            elif role in ("source", "tests", "docs") and state != "allow":
+                self.note(
+                    self.too_strict, scope, rule,
+                    ("Blocks" if state == "deny" else "Always asks before")
+                    + f" changes in {path or 'the project'}, where work "
+                      f"on this project happens ({role})."
+                )
+
+    def result(self):
+        rules = [
+            {"scope": file.scope, "state": state, "rule": hide_secrets(rule)}
+            for file in self.files for state, rule in file.rules
+        ]
+
+        if len(rules) > MAX_LISTED:
+            self.not_checked.append(
+                f"All {len(rules)} rules were checked, but only {MAX_LISTED} "
+                "are listed."
+            )
+
+        return {
+            "project": self.found["project"],
+            "status": self.found["status"],
+            "stacks": self.found["stacks"],
+            "settings_files": [file.describe() for file in self.files],
+            "rules": rules[:MAX_LISTED],
+            "too_open": self.too_open,
+            "too_strict": merge_findings(self.too_strict),
+            "no_effect": self.no_effect,
+            "not_checked": self.not_checked + self.found["limits_hit"],
+        }
+
+
+def merge_findings(findings):
+    """Keep one entry for each rule, with the first reason."""
+
+    merged = {}
+
+    for item in findings:
+        merged.setdefault((item["scope"], item["what"]), item)
+
+    return list(merged.values())
+
+
+def command_risk(details):
+    """Say why always allowing a command is risky, or return None."""
+
+    if details is None:
+        return "Claude can run any command without asking."
+
+    # "git:*" is another way to write "git *".
+    words = re.sub(r":\*$", " *", details).split()
+    names = [word.lower() for word in words]
+    names[0] = re.sub(r"\.exe$", "", names[0])
+
+    if "*" in names[0]:
+        return "The * stands for any program, so this allows any command."
+
+    def starts_with(command):
+        parts = command.lower().split()
+        return names[:len(parts)] == parts and names[len(parts):]
+
+    for effect, commands in CONSEQUENCES.items():
+        for command in commands:
+            if names[:len(command.split())] == command.lower().split():
+                return f"This {effect} without asking."
+
+    for command in RUNS_ANYTHING:
+        rest = starts_with(command)
+
+        if rest and rest[0].startswith("*"):
+            return f"{command} runs whatever follows it, so this allows " \
+                   "almost any command."
+
+    if names[0] in MANY_USES and len(names) > 1 and names[1].startswith("*"):
+        return f"Allows every {names[0]} command, including ones that " \
+               "publish, delete or run other programs."
+
+    return None
+
+
+def review(folder, max_entries, max_seconds):
+    root = project_folder(folder)
+
+    if not root:
+        return 2
+
+    found = Scan(root, max_entries, max_seconds).run()
+    show(Review(root, found).run())
+    return 0
+
+
 # --------------------------------------------------------------------- Command
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
-    command = commands.add_parser("scan", help="show evidence about a folder")
-    command.add_argument("folder")
-    command.add_argument("--max-entries", type=int, default=20000)
-    command.add_argument("--max-seconds", type=float, default=20)
+    for name, text in (
+        ("scan", "show evidence about a folder"),
+        ("review", "compare the current permissions with a project")
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("folder")
+        command.add_argument("--max-entries", type=int, default=20000)
+        command.add_argument("--max-seconds", type=float, default=20)
 
     command = commands.add_parser("check", help="check a permissions file")
     command.add_argument("file")
@@ -1332,8 +1966,11 @@ def main(arguments=None):
 
     options = parser.parse_args(arguments)
 
-    if options.command == "scan":
-        return scan(options.folder, options.max_entries, options.max_seconds)
+    if options.command in ("scan", "review"):
+        action = scan if options.command == "scan" else review
+        return action(
+            options.folder, options.max_entries, options.max_seconds
+        )
 
     return check(options.file, options.project)
 

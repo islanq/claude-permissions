@@ -334,6 +334,197 @@ class ScanWithGit(FolderTestCase):
         self.assertFalse(marker.exists())
 
 
+class Review(FolderTestCase):
+    """What the current permissions are, and where they do not fit."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.top / "home"
+        self.user = self.home / ".claude"
+        self.user.mkdir(parents=True)
+
+        for patcher in (
+            mock.patch.object(Path, "home", return_value=self.home),
+            mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ""})
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def settings(self, scope, permissions, **others):
+        path = {
+            "Global": self.user / "settings.json",
+            "Shared": self.root / ".claude" / "settings.json",
+            "Personal": self.root / ".claude" / "settings.local.json",
+        }[scope]
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps({"permissions": permissions, **others}), "utf-8"
+        )
+
+    def review(self):
+        code, self.text = run("review", self.root)
+        self.assertEqual(code, 0, self.text)
+        self.result = json.loads(self.text)
+        return self.result
+
+    def found(self, kind):
+        return {item["what"] for item in self.result[kind]}
+
+    def test_no_settings_at_all(self):
+        self.write({"package.json": "{}", "src/a.js": ""})
+        result = self.review()
+
+        self.assertEqual(
+            [file["found"] for file in result["settings_files"]], [False] * 3
+        )
+        for kind in ("too_open", "too_strict", "no_effect"):
+            self.assertEqual(result[kind], [])
+
+    def test_only_permissions_are_shown(self):
+        self.settings(
+            "Global", {"allow": [
+                f"Bash(curl -H 'Authorization: Bearer {SECRET}' *)",
+                f"Bash(API_KEY={SECRET} npm test)"
+            ]}, env={"TOKEN": SECRET}, apiKeyHelper=SECRET
+        )
+        self.review()
+
+        self.assertNotIn(SECRET, self.text)
+        self.assertEqual(
+            sum("password or key" in item["why"]
+                for item in self.result["too_open"]), 2
+        )
+
+    def test_finds_commands_that_can_do_anything(self):
+        risky = [
+            "Bash", "Bash(*)", "PowerShell(*)", "Bash(python *)",
+            "Bash(python:*)", "Bash(npx *)", "Bash(git *)", "Bash(rm *)",
+            "Bash(git push *)", "Bash(git push)", "Bash(* --version)",
+            "Bash(docker exec *)", "Bash(sudo apt install x)", "WebFetch",
+            "mcp__files__*"
+        ]
+        fine = [
+            "Bash(npm test)", "Bash(npm run test *)", "Bash(git log *)",
+            "Bash(python -m unittest)", "Bash(npx prettier --check .)",
+            "WebFetch(domain:example.com)", "WebSearch", "mcp__files__list"
+        ]
+        self.settings("Personal", {"allow": risky + fine})
+        self.review()
+        self.assertEqual(self.found("too_open"), set(risky))
+
+    def test_finds_wide_file_rules(self):
+        wide = ["Edit", "Edit(~/**)", "Edit(/**)", "Read(//**)", "Edit(*)"]
+        self.settings("Shared", {
+            "allow": [*wide, "Edit(/src/**)", "Edit(**/*.md)"],
+            "additionalDirectories": ["~", "../..", "../lib"]
+        })
+        self.review()
+        self.assertEqual(self.found("too_open"), {*wide, "~", "../.."})
+
+    def test_finds_secrets_and_sensitive_folders_left_open(self):
+        self.write({
+            ".env": SECRET, "api/.env": SECRET, "deploy/prod.pfx": SECRET,
+            ".github/workflows/ci.yml": "", "migrations/1.sql": "",
+            "src/a.py": ""
+        })
+        self.settings("Global", {"deny": ["Read(//**/.env)"]})
+        self.settings("Shared", {
+            "allow": ["Edit(/**)"], "ask": ["Edit(/.github/**)"]
+        })
+        self.review()
+
+        self.assertIn("/deploy/prod.pfx", self.found("too_open"))
+        self.assertIn("/migrations", self.found("too_open"))
+        self.assertFalse(
+            {"/.env", "/api/.env", "/.github"} & self.found("too_open")
+        )
+        self.assertNotIn(SECRET, self.text)
+
+    def test_depth_of_relative_patterns(self):
+        self.write({"a/b/.env": SECRET, "a/keys/x.pfx": SECRET})
+
+        for rules, left in (
+            (["Read(.env)", "Read(keys/**)"], set()),
+            (["Read(./**/.env)", "Read(/a/keys/*)"], set()),
+            (["Read(/.env)", "Read(/keys/**)"],
+             {"/a/b/.env", "/a/keys/x.pfx"})
+        ):
+            with self.subTest(rules):
+                self.settings("Personal", {"deny": rules})
+                self.review()
+                self.assertEqual(self.found("too_open"), left)
+
+    def test_finds_work_that_is_blocked_or_always_asks(self):
+        self.write({"src/a.py": "", "tests/test_a.py": "", "docs/a.md": ""})
+        self.settings("Global", {
+            "deny": ["Bash"], "ask": ["Edit(//**)"], "defaultMode": "dontAsk"
+        })
+        self.settings("Shared", {"deny": ["Read(/tests/**)"]})
+        self.review()
+        self.assertEqual(self.found("too_strict"), {
+            "Bash", "Edit(//**)", "Read(/tests/**)", "defaultMode: dontAsk"
+        })
+
+    def test_modes(self):
+        self.settings("Global", {"defaultMode": "bypassPermissions"})
+        self.settings("Shared", {"defaultMode": "bypassPermissions"})
+        self.review()
+        self.assertEqual(
+            self.result["too_open"][0]["what"],
+            "defaultMode: bypassPermissions"
+        )
+        self.assertEqual(len(self.result["too_open"]), 1)
+        self.assertEqual(self.result["no_effect"][0]["scope"], "Shared")
+
+    def test_finds_rules_with_no_effect(self):
+        self.settings("Global", {
+            "deny": ["Read(~/my-app/x/**)", "Read(/secrets/**)"],
+            "ask": ["Bash(git push *)"]
+        })
+        self.settings("Personal", {"allow": [
+            "Write(/src/**)", "Bash(git push *)", "Edit(/lib/a/**)",
+            "Read(C:\\Users\\me)", "Edit(/src/**)"
+        ], "deny": ["Edit(/lib/**)"]})
+        self.review()
+        self.assertEqual(self.found("no_effect"), {
+            "Read(/secrets/**)", "Write(/src/**)", "Bash(git push *)",
+            "Edit(/lib/a/**)", "Read(C:\\Users\\me)"
+        })
+
+    def test_a_rule_with_no_effect_is_not_called_too_open(self):
+        self.settings("Global", {"ask": ["Edit(//**)", "Bash(git push *)"]})
+        self.settings("Personal", {
+            "allow": ["Edit(/**)", "Bash(git push *)"]
+        })
+        self.review()
+        self.assertEqual(self.found("too_open"), set())
+        self.assertEqual(
+            self.found("no_effect"), {"Edit(/**)", "Bash(git push *)"}
+        )
+
+    def test_broken_settings_are_reported(self):
+        self.settings("Shared", {"allow": "Bash", "deny": [3]})
+        (self.user / "settings.json").write_text("{ // x", "utf-8")
+        files = {
+            file["scope"]: file for file in self.review()["settings_files"]
+        }
+        self.assertIn("problem", files["Global"])
+        self.assertIn("problem", files["Shared"])
+
+    def test_skill_explains_the_words_it_uses(self):
+        text = (SKILL / "SKILL.md").read_text("utf-8")
+
+        for word in ("too_open", "too_strict", "no_effect", "not_checked"):
+            self.assertIn(word, text)
+
+        for link in ("references/project-types.md",):
+            self.assertIn(link, text)
+            self.assertTrue((SKILL / link).is_file())
+
+        description = text.split("description: ")[1].split("\n")[0]
+        self.assertLess(len(description), 1024)
+
+
 class Check(FolderTestCase):
 
     def data(self, **permissions):

@@ -1,0 +1,111 @@
+<img src="docs/images/icon.png" alt="Three bars that reach further and further: blocked, asks first, allowed" width="64">
+
+# Claude Permission Manager
+
+Choose what [Claude Code](https://code.claude.com/docs) may read, edit and run on your computer, without writing JSON by hand.
+
+[![Tests](https://github.com/islanq/claude-permissions/actions/workflows/tests.yml/badge.svg)](https://github.com/islanq/claude-permissions/actions/workflows/tests.yml)
+
+![The file explorer: a checked drive on the left, its permissions and the new rule on the right](docs/images/explorer.png)
+
+Claude Code keeps its permissions as rules in settings files, such as `Read(//d/Photos/**)`. This app shows them as ordinary files and folders. You check what you mean, choose **Allow**, **Ask first** or **Block**, and review every change before it is saved.
+
+## Start
+
+You need Windows or Linux and Python 3.13 or later. There is nothing else to install.
+
+```
+git clone https://github.com/islanq/claude-permissions.git
+cd claude-permissions
+python launch.py
+```
+
+On Windows, use `py launch.py` if `python` opens the Microsoft Store. On Linux, Tk may be a separate package, such as `python3-tk`. macOS is not supported: the app can stop responding there.
+
+## Your first rule
+
+1. In **File explorer**, check a file, folder or drive.
+2. Choose what applies to **Read files** and **Edit files**.
+3. Click **Review and apply permissions**. Each line says what changes and why. Uncheck any you do not want.
+4. Click **Save changes**. Start a new Claude session if the change does not show.
+
+![The review window: a table with each change, what applies now and after saving](docs/images/review.png)
+
+## What else it does
+
+- **Current permissions** lists every rule with its real path. Search it, sort it, and find rules that have no effect.
+- **File types** covers groups such as photos, documents or files with passwords.
+- **Choose files...** and **Add path...** set permissions for single files, or for a drive that is not connected.
+- **Settings > General Claude settings...** covers wider choices, such as keeping Claude inside the project.
+- **File > Import project permissions...** opens suggestions for one project, made by the skill below.
+- **Help** (F1) explains the rules in plain words, with links to the official docs.
+
+![The list of current permissions, grouped by drive](docs/images/permissions.png)
+
+### Where the rules go
+
+| Settings scope | File | Applies to |
+| - | - | - |
+| Global | `~/.claude/settings.json` | You, in every project |
+| Personal | `.claude/settings.local.json` in the project | You, in this project |
+| Shared | `.claude/settings.json` in the project | Everyone who works on the project |
+
+**Blocked** wins over **Asks first**, and **Asks first** wins over **Allowed**, whichever file they are in.
+
+### What keeps your settings safe
+
+- Nothing is saved until you have seen every change.
+- The app keeps the last 10 copies of each settings file in `~/.claude/permission-manager-backups`.
+- It warns about rules that would have no effect, or that would stop Claude from using its own files.
+
+## Let Claude suggest the rules
+
+The `project-permissions` skill lets Claude look at a project, judge the rules you have, and suggest better ones for that type of project. Copy it to your skills folder:
+
+```powershell
+# Windows
+New-Item -ItemType Directory -Force "$HOME\.claude\skills" | Out-Null
+Copy-Item -Recurse -Force skills\project-permissions "$HOME\.claude\skills\"
+```
+
+```bash
+# Linux
+mkdir -p ~/.claude/skills && cp -r skills/project-permissions ~/.claude/skills/
+```
+
+Then ask in your own words, in a new Claude session:
+
+> This is our current project folder. I feel like our permissions are too permissive, but I'm not sure. Can you also recommend what the best practices are for this type of project?
+
+Claude answers whether the rules are too open, too strict or fine, and writes a JSON file with what to add. Import that file in the app and review it like any other change. The skill never changes your settings, never opens files that look like secrets, and an imported file can never allow commands or loosen a rule you have.
+
+## What rules cannot do
+
+Rules cover Claude's own file tools. They do not fully cover shell commands or other programs that Claude starts. For stronger limits, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) or a separate computer or container.
+
+## Work on the code
+
+The app uses only Python's standard library.
+
+```
+python -m unittest
+```
+
+The tests open real windows for a moment. They use temporary folders and never touch your own settings.
+
+| File | What it holds |
+| - | - |
+| `launch.py` | Starts the app |
+| `claude_rules.py` | The rule logic, without any interface |
+| `claude_settings.py` | The words used on every screen, and the general settings |
+| `claude_permissions.py`, `claude_drives.py`, `claude_filetypes.py` | The main window: basics, then drives and scopes, then file types |
+| `claude_views.py`, `claude_dialogs.py` | Lists, the review window and other dialogs |
+| `claude_theme.py`, `claude_icons.py` | Colors for light and dark, and the icons, which are drawn in code |
+| `claude_help.py`, `claude_import.py` | Help texts, and reading project files |
+| `skills/project-permissions/` | The skill, its script and its advice per type of project |
+
+To change a color, edit `LIGHT` and `DARK` in `claude_theme.py`. A test checks that text stays readable. To change a word everywhere, edit `claude_settings.py`.
+
+## License
+
+[MIT](LICENSE). This is an independent project. It is not made or endorsed by Anthropic.

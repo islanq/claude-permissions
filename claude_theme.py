@@ -8,6 +8,8 @@ import tkinter as tk
 
 from tkinter import scrolledtext, ttk
 
+import claude_icons
+
 from claude_rules import user_folder
 
 
@@ -40,9 +42,11 @@ LIGHT = {
     "muted": "#5B6472",
     "accent": "#185ABD",
     "border": "#C4C8CE",
+    "edge": "#767D87",
     "button": "#E3E5E8",
     "hover": "#D5D9DE",
     "selected": "#0A64C2",
+    "primary_hover": "#084F9A",
     "selected_text": "#FFFFFF",
     "deny": "#B42318",
     "ask": "#8A5700",
@@ -57,9 +61,11 @@ DARK = {
     "muted": "#A0A7B2",
     "accent": "#7DB4FF",
     "border": "#3D434C",
+    "edge": "#77808C",
     "button": "#2F343B",
     "hover": "#3B424B",
     "selected": "#2A5EA8",
+    "primary_hover": "#3569B5",
     "selected_text": "#FFFFFF",
     "deny": "#FF8A80",
     "ask": "#F2C14E",
@@ -157,6 +163,8 @@ def apply_theme(root, palette):
     if not native:
         _style_clam(style, palette)
 
+    _style_controls(root, style, palette, native)
+
     style.configure("Treeview", rowheight=25)
     style.configure("Title.TLabel", font=(UI_FONT, 16, "bold"))
     style.configure("Heading.TLabel", font=(UI_FONT, 10, "bold"))
@@ -201,45 +209,132 @@ def keep_controls_visible(split, controls, padding):
     split.bind("<Configure>", lambda event: split.after_idle(adjust))
 
 
+def set_window_icon(root):
+    """Give this window and all later ones the app's own icon."""
+
+    if os.name == "nt":
+        # Otherwise the taskbar groups the app under Python, with its icon.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "claude-permission-manager"
+        )
+
+    images = [
+        _image(root, claude_icons.app_icon(size))
+        for size in claude_icons.WINDOW_SIZES
+    ]
+    root.iconphoto(True, *images)
+
+    # Tk forgets images that Python no longer holds.
+    return images
+
+
+def _image(root, png):
+    return tk.PhotoImage(master=root, data=png)
+
+
 def checkbox_images(root, palette):
     """Draw the tree's checkboxes as {checked: image}."""
 
-    size = 15
-    tick = [(3, 7), (4, 8), (5, 9), (6, 10), (7, 9), (8, 8), (9, 7),
-            (10, 6), (11, 5)]
-    images = {}
-
-    for checked in (False, True):
-        # The extra width separates the box from the label.
-        image = tk.PhotoImage(master=root, width=size + 5, height=size)
-        edge = palette["selected_text" if checked else "muted"]
-        fill = palette["selected"] if checked else palette["field"]
-
-        image.put(edge, to=(0, 0, size, size))
-        image.put(fill, to=(1, 1, size - 1, size - 1))
-
-        if checked:
-            for x, y in tick:
-                image.put(
-                    palette["selected_text"], to=(x, y - 1, x + 1, y + 1)
-                )
-
-        images[checked] = image
-
-    return images
+    return {
+        checked: _image(root, claude_icons.check_box(palette, checked))
+        for checked in (False, True)
+    }
 
 
 def marker_images(root, palette):
-    """Draw a small coloured square for each permission."""
+    """Draw the mark for each permission."""
 
-    images = {}
+    return {
+        action: _image(root, claude_icons.access_mark(action, palette))
+        for action in ("deny", "ask", "allow")
+    }
 
-    for action in ("deny", "ask", "allow"):
-        # The extra width separates the marker from the label.
-        images[action] = tk.PhotoImage(master=root, width=16, height=12)
-        images[action].put(palette[action], to=(0, 1, 10, 11))
 
-    return images
+def primary_button(parent, **options):
+    """The one button that carries out what a screen is for."""
+
+    # Native ttk buttons ignore colors. style_widgets() sets them.
+    return tk.Button(
+        parent, font=(UI_FONT, 10, "bold"), relief="flat", borderwidth=0,
+        highlightthickness=2, padx=18, pady=5, **options
+    )
+
+
+def _control_images(palette):
+    """Draw the controls that clam draws poorly, by name."""
+
+    return {
+        f"{name}-{'on' if on else 'off'}{'' if enabled else '-disabled'}":
+            function(palette, on, enabled)
+        for name, function in (
+            ("check", claude_icons.check_box),
+            ("radio", claude_icons.radio_button)
+        )
+        for on in (False, True) for enabled in (True, False)
+    }
+
+
+def _style_controls(root, style, palette, native):
+    # The menus are plain words, as in other apps.
+    style.layout("TMenubutton", [("Menubutton.focus", {
+        "sticky": "nswe", "children": [("Menubutton.padding", {
+            "sticky": "we", "children": [
+                ("Menubutton.label", {"side": "left", "sticky": ""})
+            ]
+        })]
+    })])
+    style.configure("TMenubutton", padding=(8, 4), width=0)
+
+    if native:
+        # Windows draws good check boxes, but dated [+] signs in lists.
+        if "Arrow.indicator" not in style.element_names():
+            style.element_create(
+                "Arrow.indicator", "from", "clam", "Treeitem.indicator"
+            )
+
+        style.layout("Treeview.Item", [("Treeitem.padding", {
+            "sticky": "nswe", "children": [
+                ("Arrow.indicator", {"side": "left", "sticky": ""}),
+                ("Treeitem.image", {"side": "left", "sticky": ""}),
+                ("Treeitem.text", {"side": "left", "sticky": ""})
+            ]
+        })])
+        return
+
+    # Elements belong to one ttk theme and cannot be replaced, so a change
+    # between light and dark redraws the same images.
+    images = root.__dict__.setdefault("control_images", {})
+
+    for name, png in _control_images(palette).items():
+        if name in images:
+            images[name].configure(data=png)
+        else:
+            images[name] = _image(root, png)
+
+    if "Drawn.check" not in style.element_names():
+        for name in ("check", "radio"):
+            style.element_create(
+                f"Drawn.{name}", "image", images[f"{name}-off"],
+                ("disabled", "selected", images[f"{name}-on-disabled"]),
+                ("disabled", images[f"{name}-off-disabled"]),
+                ("selected", images[f"{name}-on"]),
+                sticky="w"
+            )
+
+    for widget, name in (
+        ("TCheckbutton", "check"), ("TRadiobutton", "radio")
+    ):
+        prefix = widget.removeprefix("T")
+        style.layout(widget, [(f"{prefix}.padding", {
+            "sticky": "nswe", "children": [
+                (f"Drawn.{name}", {"side": "left", "sticky": ""}),
+                (f"{prefix}.focus", {
+                    "side": "left", "sticky": "w",
+                    "children": [(f"{prefix}.label", {"sticky": "nswe"})]
+                })
+            ]
+        })])
+        style.map(widget, background=[("active", palette["window"])])
 
 
 def _style_clam(style, palette):
@@ -259,8 +354,8 @@ def _style_clam(style, palette):
         fieldbackground=field,
         troughcolor=field,
         bordercolor=border,
-        lightcolor=border,
-        darkcolor=border,
+        lightcolor=window,
+        darkcolor=window,
         arrowcolor=text,
         insertcolor=text,
         focuscolor=palette["accent"],
@@ -270,13 +365,22 @@ def _style_clam(style, palette):
     style.map(".", foreground=[("disabled", palette["muted"])])
 
     for name in ("TButton", "TMenubutton", "TScrollbar", "TCombobox"):
-        style.configure(name, background=button)
+        style.configure(
+            name, background=button, lightcolor=button, darkcolor=button
+        )
         style.map(name, background=[("active", hover)])
 
     style.configure("TButton", padding=4)
-    style.configure(
-        "TMenubutton", background=window, relief="flat", width=0
-    )
+    style.configure("TScrollbar", gripcount=0)
+    style.configure("TMenubutton", background=window)
+
+    # Fields need a clear edge, because their color is close to the window.
+    for name in ("TEntry", "TCombobox"):
+        style.configure(name, bordercolor=palette["edge"])
+        style.map(
+            name, bordercolor=[("focus", palette["accent"])],
+            lightcolor=[("focus", palette["accent"])]
+        )
 
     style.map(
         "TCombobox",
@@ -287,23 +391,18 @@ def _style_clam(style, palette):
         selectforeground=[("readonly", text)]
     )
 
-    style.configure(
-        "TCheckbutton", indicatorbackground=field, indicatorforeground=text
-    )
-    style.map(
-        "TCheckbutton",
-        background=[("active", window)],
-        indicatorbackground=selected,
-        indicatorforeground=selected_text
-    )
-
     style.configure("Treeview", background=field, foreground=text)
     style.map("Treeview", background=selected, foreground=selected_text)
     style.configure("Treeview.Heading", background=button)
     style.map("Treeview.Heading", background=[("active", hover)])
 
     style.configure("TNotebook.Tab", background=button, padding=(6, 4))
-    style.map("TNotebook.Tab", background=[("selected", window)])
+    style.map(
+        "TNotebook.Tab",
+        background=[("selected", window), ("active", hover)],
+        lightcolor=[("selected", window), ("", button)],
+        bordercolor=[("", border)]
+    )
 
 
 def style_widgets(widget, palette):
@@ -312,6 +411,17 @@ def style_widgets(widget, palette):
     if isinstance(widget, (tk.Tk, tk.Toplevel)):
         widget.configure(background=palette["window"])
         _style_title_bar(widget, palette["dark"])
+
+    elif isinstance(widget, tk.Button):
+        widget.configure(
+            background=palette["selected"],
+            foreground=palette["selected_text"],
+            activebackground=palette["primary_hover"],
+            activeforeground=palette["selected_text"],
+            disabledforeground=palette["muted"],
+            highlightbackground=palette["window"],
+            highlightcolor=palette["text"]
+        )
 
     elif isinstance(widget, tk.Text):
         widget.configure(

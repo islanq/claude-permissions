@@ -39,12 +39,13 @@ from claude_rules import (
     user_folder,
 )
 from claude_settings import (
-    ACCESS, CHOICES, PRESETS, access_text, describe_setting
+    ACCESS, CHOICES, access_text, describe_setting
 )
 from claude_theme import ScrolledText
 from claude_views import (
     FolderSummary,
     ManualEntryDialog,
+    PresetButtons,
     ReviewDialog,
     RuleRow,
     RulesView,
@@ -147,6 +148,7 @@ class PermissionManager(tk.Tk):
         self.title("Claude Permission Manager")
         self.geometry("1100x720")
         self.minsize(*claude_theme.MINIMUM_SIZE)
+        self.window_icons = claude_theme.set_window_icon(self)
 
         self.project = None
         self.settings_path = None
@@ -418,7 +420,7 @@ class PermissionManager(tk.Tk):
         split.pack(fill="both", expand=True)
 
         left = ttk.Frame(split, padding=5)
-        right = ttk.Frame(split, padding=12)
+        right = ttk.Frame(split, padding=(12, 5))
 
         split.add(left, weight=3)
         split.add(right, weight=2)
@@ -490,7 +492,7 @@ class PermissionManager(tk.Tk):
         self.tree.bind("<space>", self.toggle_highlighted)
 
         # Packed first so a small window never hides it.
-        self.apply_button = ttk.Button(
+        self.apply_button = claude_theme.primary_button(
             right,
             text="Review and apply permissions",
             command=self.apply_rules
@@ -553,19 +555,10 @@ class PermissionManager(tk.Tk):
             command=self.update_preview
         ).pack(anchor="w", pady=10)
 
-        self.presets = ttk.LabelFrame(
-            right,
-            text="Presets",
-            padding=8
-        )
-        self.presets.pack(fill="x", pady=(0, 12))
+        ttk.Label(right, text="Presets").pack(anchor="w", pady=(0, 3))
 
-        for name, read, edit in PRESETS:
-            ttk.Button(
-                self.presets,
-                text=name,
-                command=lambda r=read, e=edit: self.preset(r, e)
-            ).pack(side="left", expand=True, fill="x", padx=2)
+        self.presets = PresetButtons(right, self.preset)
+        self.presets.pack(fill="x", pady=(0, 14))
 
         ttk.Label(
             right,
@@ -1274,10 +1267,11 @@ class PermissionManager(tk.Tk):
         mode = general_settings(self.data).get("defaultMode")
 
         self.summary.set(
-            f"{self.settings_path}\n"
-            f"Permission mode: {access_text([f'mode:{mode}'] if mode else [])}"
-            "       "
-            + "     |     ".join(counts)
+            "    ".join((
+                "Permission mode: "
+                f"{access_text([f'mode:{mode}'] if mode else [])}",
+                *counts
+            ))
             + self.blocked_summary()
         )
 
