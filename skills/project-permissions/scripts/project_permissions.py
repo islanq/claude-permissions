@@ -1566,6 +1566,16 @@ def rule_regex(state, details, base, project):
     )
 
 
+WINDOWS = os.name == "nt"
+
+# Commands that show event logs, crash dumps or reliability history. The app
+# has the same list.
+RECORD_WORDS = (
+    "Get-WinEvent", "EventLog", "wevtutil", "NTLogEvent",
+    "ReliabilityRecords", "Minidump"
+)
+
+
 class Review:
     """Compares the current permissions with what a project holds."""
 
@@ -1660,6 +1670,7 @@ class Review:
 
         self.check_mode()
         self.check_secrets()
+        self.check_records()
         self.check_project_folders()
         return self.result()
 
@@ -1847,6 +1858,29 @@ class Review:
                     "Its name nearly always means passwords or keys, and no "
                     "rule stops Claude from reading it."
                 )
+
+    def check_records(self):
+        """Check that Claude asks before it reads private Windows records."""
+
+        if not WINDOWS:
+            return
+
+        restricted = {
+            rule for file in self.files for state, rule in file.rules
+            if state in ("deny", "ask")
+        }
+
+        if not all(
+            restricted & {shell, f"{shell}(*)", f"{shell}(*{word}*)"}
+            for shell in ("PowerShell", "Bash") for word in RECORD_WORDS
+        ):
+            self.note(
+                self.too_open, "Every project", "Private Windows records",
+                "Commands can read event logs and crash history, and no rule "
+                "makes Claude ask first. Rules for files do not cover this. "
+                "In Claude Permission Manager, use Permissions > Ask before "
+                "private Windows records."
+            )
 
     def check_project_folders(self):
         work = [("", "source")] if self.found["files_at_top"] else []

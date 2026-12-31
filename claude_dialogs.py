@@ -11,7 +11,7 @@ import claude_theme
 from claude_diagrams import DIAGRAMS
 from claude_help import SOURCES, TOPICS, parse_line
 from claude_rules import (
-    MODE, additional_directories, change_setting,
+    MODE, RECORDS, additional_directories, change_setting,
     directory_key, general_settings
 )
 from claude_settings import DIRECTORY_DOCS, MODE_DOCS, MODES, OPTIONS
@@ -150,7 +150,12 @@ class GeneralSettingsDialog(tk.Toplevel):
 
         self.data = data
         self.on_review = on_review
-        self.current = general_settings(data)
+
+        # This window does not offer the protection of records, so leave it.
+        self.current = {
+            name: value for name, value in general_settings(data).items()
+            if name != RECORDS
+        }
         self.directories = additional_directories(data)
 
         self.title("General Claude settings")

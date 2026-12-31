@@ -34,6 +34,9 @@ SOURCES = {
         ("rules", "Manage permissions", "permissions#manage-permissions"),
         ("syntax", "Rule syntax", "permissions#permission-rule-syntax"),
         ("wildcards", "Wildcards", "permissions#wildcard-patterns"),
+        ("bash-limits", "What a Bash rule doesn't match",
+         "permissions#bash-rule-limits"),
+        ("auto-rules", "Auto mode rules", "settings-reference#automode"),
         ("paths", "Read and Edit rules", "permissions#read-and-edit"),
         ("hooks", "Rules, hooks and mods",
          "permissions#precedence-among-rules-hooks-and-mods"),
@@ -314,6 +317,12 @@ You can remove the setting later in the Current permissions tab.
 # Shell commands
 Rules for files cover Claude's file tools and file commands that Claude Code recognizes, such as cat. A script or program that Claude runs can still open a blocked file. [[paths]]
 To limit commands as well, use the sandbox. [[sandbox-rules]]
+
+# Private Windows records
+Windows lets your programs read most event logs, and that includes the commands Claude runs. Blocking the folder with the logs does not change this.
+Permissions > Ask before private Windows records adds global rules, so that Claude asks before it runs commands that show event logs, crash dumps or reliability history. Rules that ask also work in Auto mode. [[mode-auto]]
+It also tells the model that checks actions in Auto mode to stop other ways to read them. [[auto-rules]]
+Rules match a command as it is written, so a script or an unusual command can still get past them. [[bash-limits]]
 
 # Other tools
 Connected tools (MCP servers) can reach files in their own way. [[mcp]]

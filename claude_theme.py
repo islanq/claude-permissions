@@ -32,7 +32,10 @@ THEMES = ("System", "Light", "Dark")
 RULE_COLORS = ("Rows", "Markers")
 
 # Allowed values for each saved preference. The first is the default.
-PREFERENCES = {"theme": THEMES, "rule_colors": RULE_COLORS}
+PREFERENCES = {
+    "theme": THEMES, "rule_colors": RULE_COLORS,
+    "records_notice": ("Show", "Hide")
+}
 
 LIGHT = {
     "dark": False,

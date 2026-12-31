@@ -36,6 +36,31 @@ SWITCHES = {
     "sandbox.enabled": (True, (("sandbox", "enabled"),)),
 }
 
+# Commands that show private Windows records: event logs, reliability history
+# and crash dumps. Windows lets every program of the user read most of them,
+# whatever the rules for files say.
+RECORD_WORDS = (
+    "Get-WinEvent", "EventLog", "wevtutil", "NTLogEvent",
+    "ReliabilityRecords", "Minidump"
+)
+RECORD_RULES = tuple(
+    f"{shell}(*{word}*)" for word in RECORD_WORDS
+    for shell in ("PowerShell", "Bash")
+)
+
+# The same in words, for the model that checks actions in auto mode. It can
+# also recognize commands that the rules above miss.
+RECORDS = "autoMode: private Windows records"
+RECORDS_TEXT = (
+    "Never read Windows event logs, crash dumps, reliability history or "
+    "other private system records, with any command or script, unless the "
+    "user asked for it in this conversation"
+)
+AUTO_RULES = ("autoMode", "soft_deny")
+
+# Stands for Claude Code's own rules. A list without it replaces them.
+AUTO_DEFAULTS = "$defaults"
+
 # What Claude opens in its own folder with its file tools, as
 # (name, tools, paths). Settings and skills themselves load without rules.
 CLAUDE_NEEDS = (
@@ -101,10 +126,16 @@ def directory_of(name):
 
 
 def is_setting(name):
-    return name in SWITCHES or name == MODE or directory_of(name) is not None
+    return (
+        name in SWITCHES or name in (MODE, RECORDS)
+        or directory_of(name) is not None
+    )
 
 
 def _places(name):
+    if name == RECORDS:
+        return (AUTO_RULES,)
+
     return (("permissions", MODE),) if name == MODE else SWITCHES[name][1]
 
 
@@ -155,6 +186,11 @@ def general_settings(data):
     for directory in additional_directories(data):
         found[directory_key(directory)] = True
 
+    rules = _stored(data, AUTO_RULES)
+
+    if isinstance(rules, list) and RECORDS_TEXT in rules:
+        found[RECORDS] = True
+
     return found
 
 
@@ -184,6 +220,10 @@ def change_setting(data, name, value):
         _store(updated, ("permissions", DIRECTORIES), directories or None)
         return updated
 
+    if name == RECORDS:
+        _store(updated, AUTO_RULES, _auto_rules(data, value))
+        return updated
+
     for place in _places(name):
         _store(updated, place, None)
 
@@ -194,6 +234,53 @@ def change_setting(data, name, value):
         )
 
     return updated
+
+
+def _auto_rules(data, protect):
+    """Return the auto mode rules with or without the one for records."""
+
+    rules = _stored(data, AUTO_RULES)
+
+    if rules is None:
+        rules = [AUTO_DEFAULTS]
+    elif not isinstance(rules, list):
+        raise ValueError("Invalid autoMode settings.")
+
+    rules = [rule for rule in rules if rule != RECORDS_TEXT]
+
+    if protect:
+        return [*rules, RECORDS_TEXT]
+
+    # Only the defaults is the same as no list.
+    return None if rules in ([], [AUTO_DEFAULTS]) else rules
+
+
+def _stops(permissions, rule):
+    """Tell whether a rule, or one for its whole tool, asks or blocks."""
+
+    tool = rule.partition("(")[0]
+    return any(
+        name in permissions.get(state, []) for state in ("deny", "ask")
+        for name in (rule, tool, f"{tool}(*)")
+    )
+
+
+def records_protected(permissions):
+    """Tell whether Claude has to ask before it reads private records."""
+
+    return all(_stops(permissions, rule) for rule in RECORD_RULES)
+
+
+def protect_records(data):
+    """Return a copy in which Claude asks before it reads them."""
+
+    permissions = data.get("permissions", {})
+    updated = apply_changes(data, [
+        ("ask", rule) for rule in RECORD_RULES
+        if rule not in permissions.get("deny", [])
+        and rule not in permissions.get("ask", [])
+    ])
+    return change_setting(updated, RECORDS, True)
 
 
 def check_literal(text):
@@ -298,6 +385,9 @@ def _effect(name, value):
     if name == MODE:
         return f"mode:{value}"
 
+    if name == RECORDS:
+        return "ask"
+
     if directory_of(name) is not None:
         return "directory"
 
@@ -336,7 +426,7 @@ def keep_original(before, after, rules):
             del new[key]
 
     for name in rules:
-        if name in SWITCHES or name == MODE:
+        if name in SWITCHES or name in (MODE, RECORDS):
             for place in _places(name):
                 _store(updated, place, _stored(before, place))
 
