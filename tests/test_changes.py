@@ -109,12 +109,51 @@ class ChangeTable(AppTestCase):
         cells = self.cells(self.rules[0])
 
         self.assertEqual(cells["path"], self.home.anchor)
-        self.assertEqual(cells["tool"], "Read")
+        self.assertEqual(cells["tool"], "Read files")
         self.assertEqual(cells["before"], "Blocked")
-        self.assertEqual(cells["after"], "No rule")
+        self.assertEqual(self.cells(self.rules[1])["tool"], "Edit files")
+        self.assertEqual(self.cells(self.rules[1])["after"], "Default")
         self.assertEqual(cells["reach"], "All subfolders and files")
-        self.assertIn("Apply", cells["apply"])
-        self.assertEqual(list(self.table.tree["columns"])[-1], "apply")
+        self.assertEqual(cells["apply"], "☑ Yes")
+
+    def test_headings_read_like_a_sentence(self):
+        tree = self.table.tree
+
+        self.assertEqual(
+            [tree.heading(name, "text") for name in tree["columns"]],
+            ["Location", "Applies to", "Permission", "Now", "After saving",
+             "Apply?"]
+        )
+
+    def test_unblocked_drive_does_not_look_open_while_reads_are_blocked(self):
+        self.assertEqual(self.cells(self.rules[0])["after"], "Project only")
+
+        # Without the setting, nothing in this file blocks reading any more.
+        self.table.toggle([BLOCK_READS])
+        self.assertEqual(self.cells(self.rules[0])["after"], "Default")
+
+    def test_key_explains_the_words_in_use(self):
+        self.assertIn("Default:", self.table.key.get())
+        self.assertIn("Project only:", self.table.key.get())
+
+        self.app.confirm_save({"permissions": {
+            "deny": [*self.rules, "Read(~/a)"]
+        }})
+        key = self.app.review.changes.key.get()
+        self.assertIn("Default:", key)
+        self.assertNotIn("Project only:", key)
+
+    def test_known_files_and_folders_are_named_as_such(self):
+        (self.home / "a.txt").write_text("", "utf-8")
+        (self.home / "folder").mkdir()
+
+        for name, expected in (
+            ("a.txt", "Only this file"),
+            ("folder", "All subfolders and files"),
+            ("missing", "This file or folder"),
+        ):
+            path = str(self.home / name)
+            self.assertEqual(reach(f"Read(~/{name})", path), expected)
 
     def test_long_paths_keep_the_file_name(self):
         self.app.confirm_save({"permissions": {
@@ -161,7 +200,7 @@ class ChangeTable(AppTestCase):
     def test_unticked_change_is_not_saved(self):
         self.table.toggle([self.rules[1]])
 
-        self.assertIn("Skip", self.cells(self.rules[1])["apply"])
+        self.assertEqual(self.cells(self.rules[1])["apply"], "☐ No")
         self.assertIn(" of ", self.dialog.count.get())
         self.dialog.save()
 
@@ -187,7 +226,7 @@ class ChangeTable(AppTestCase):
 
         self.dialog.accept_button.invoke()
         self.assertEqual(self.dialog.blocked, [])
-        self.assertIn("Apply", self.cells(self.rules[0])["apply"])
+        self.assertEqual(self.cells(self.rules[0])["apply"], "☑ Yes")
 
     def test_clicking_the_last_column_toggles_only_that_row(self):
         self.app.deiconify()
