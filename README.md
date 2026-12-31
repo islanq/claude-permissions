@@ -80,7 +80,21 @@ Then ask in your own words, in a new Claude session:
 
 > This is our current project folder. I feel like our permissions are too permissive, but I'm not sure. Can you also recommend what the best practices are for this type of project?
 
-Claude answers whether the rules are too open, too strict or fine, and writes a JSON file with what to add. Import that file in the app and review it like any other change. The skill never changes your settings, never opens files that look like secrets, and an imported file can never allow commands or loosen a rule you have.
+Claude answers whether the rules are too open, too strict or fine, and writes a JSON file with what to add. Import that file in the app and review it like any other change. The skill never changes your settings unless you allow it in a window (see below), never opens files that look like secrets, and an imported file can never allow commands or loosen a rule you have.
+
+### When an agent lacks a permission
+
+An agent in any project can ask for what it needs. Tell it:
+
+> If a permission stops you, use the project-permissions skill to ask me.
+
+The skill then acts as a broker between that agent and you:
+
+1. It finds the rule that causes the problem, and prepares the smallest change that solves it.
+2. A window explains each change: what Claude could do afterwards, what to be careful with, and the agent's reason. Nothing is checked at first. You allow all of it, some or nothing.
+3. Only what you allowed is saved, after a backup. The agent is told the result, and that it can count on the change only after you restart Claude.
+
+An agent cannot answer for you: the script has no option for that. It also refuses requests for every command, whole drives, key folders and Claude's own settings. This prevents mistakes, but it is not a lock: see "What rules cannot do".
 
 ### See all projects at once
 
@@ -123,7 +137,7 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_import.py`, `claude_export.py` | Reading suggestions, and writing permission summaries |
 | `claude_running.py` | Finding running Claude programs, and restarting the Claude app |
 | `claude_picker.py` | The window to browse for several files and folders |
-| `skills/project-permissions/` | The skill, its script and its advice per type of project |
+| `skills/project-permissions/` | The skill, its scripts and its advice per type of project |
 
 To change a color, edit `LIGHT` and `DARK` in `claude_theme.py`. A test checks that text stays readable. To change a word everywhere, edit `claude_settings.py`.
 
