@@ -36,6 +36,7 @@ from claude_rules import (
     Source,
     absolute_location,
     apply_changes,
+    below_root,
     blocked_needs,
     check_literal,
     describe_rule,
@@ -1963,7 +1964,7 @@ class PermissionManager(tk.Tk):
             return absolute_location(path, added)
 
         if added and has_wildcard(path):
-            return f"/{path.relative_to(self.project).as_posix()}"
+            return below_root(path.relative_to(self.project).as_posix())
 
         # Added paths may not exist yet.
         if is_link(path) or path.resolve(strict=not added) != path:
@@ -1971,7 +1972,7 @@ class PermissionManager(tk.Tk):
 
         relative = path.relative_to(self.project).as_posix()
 
-        return "" if relative == "." else "/" + check_literal(relative)
+        return "" if relative == "." else below_root(check_literal(relative))
 
     def patterns_for(self, path):
         location = self.location_for(path)
@@ -2006,7 +2007,10 @@ class PermissionManager(tk.Tk):
                 raise ValueError(f"Linked paths are unsupported: {entry}")
 
             if not entry.is_dir():
-                patterns.append(f"{location}/{check_literal(entry.name)}")
+                name = check_literal(entry.name)
+                patterns.append(
+                    f"{location}/{name}" if location else below_root(name)
+                )
 
         return patterns
 

@@ -139,7 +139,7 @@ Save it as `<project>.permissions.json` in the project folder, unless the user w
 - `format`, `version` and `permissions` are required. Add no other names. Leave out empty lists, and leave out the block setting unless it is `true`.
 - Files use only `Read(...)` and `Edit(...)`. `Edit` covers every way Claude's file tools change files. Rules for `Write`, `Glob` or `Grep` with a path do nothing.
 - Paths start with one `/`, which means the project folder. Use `/folder/**` for a folder and `/folder/file` for one file. No `..`, `//`, `~` or backslashes.
-- `*`, `?`, `[`, `]` and `!` are special in rules. Skip names marked `"usable_in_rule": false` and mention them.
+- `*`, `?`, `[` and `]` are special in rules, and so is `!` at the start of a path. Skip names marked `"usable_in_rule": false` and mention them.
 - `allow` holds only file rules. Never pre-approve commands, web access or MCP tools. `ask` and `deny` may hold others, such as `Bash(git push *)`, if the user asked for that.
 - Give every line a short reason in plain words, naming the evidence.
 

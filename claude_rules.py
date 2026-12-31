@@ -73,8 +73,9 @@ CLAUDE_NEEDS = (
     ("saved tool results", ("Read",), ("projects/*/*/tool-results/*",)),
 )
 
-# Characters with special meaning in patterns. Parentheses are literal.
-SPECIAL_CHARACTERS = "*?[]!\\\r\n"
+# Characters with special meaning in patterns. Parentheses are literal, and
+# so is ! unless a pattern starts with it: see below_root().
+SPECIAL_CHARACTERS = "*?[]\\\r\n"
 
 # One settings file. "base" is the folder its /path rules start from.
 Source = namedtuple("Source", "label permissions base")
@@ -290,6 +291,16 @@ def check_literal(text):
         raise ValueError(f"Unsupported pattern characters in: {text}")
 
     return text
+
+
+def below_root(relative):
+    """Return the rule path for a place directly below where rules start.
+
+    A pattern that starts with ! makes an exception. In case the slash before
+    it does not count, ? stands for that first character.
+    """
+
+    return "/" + re.sub(r"^!", "?", relative)
 
 
 def apply_changes(data, changes):
@@ -703,7 +714,10 @@ def absolute_location(path, wildcards=False):
     relative = "/".join(path.parts[1:])
     check_literal(re.sub(r"[*?]", "", relative) if wildcards else relative)
 
-    return f"{root}/{relative}" if relative else root
+    if not relative:
+        return root
+
+    return root + (below_root(relative) if root == "/" else f"/{relative}")
 
 
 def parse_manual_path(text, windows=os.name == "nt"):
