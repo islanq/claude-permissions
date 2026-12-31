@@ -1,23 +1,69 @@
-"""Reusable panels: folder summary, rules list and path entry."""
+"""Reusable panels and dialogs."""
 
+import os
+import re
 import tkinter as tk
+import webbrowser
 
 from collections import namedtuple
 from tkinter import ttk
 
 from claude_rules import (
-    ALL_DRIVES, OTHER, RELATIVE, RULE_TYPES, describe_rule
+    ALL_DRIVES, BLOCK_READS, OTHER, RELATIVE, RULE_TYPES, Described,
+    blocks_reads, describe_rule, diff_rules, keep_original, list_changes,
+    remove_rules
 )
+from claude_theme import UI_FONT
 
 
 # A rule prepared for display. "path" uses the operating system's style.
 RuleRow = namedtuple("RuleRow", "action rule note tool group path")
+
+EXAMPLE_PATHS = (
+    "Y:\\ or Y:\\Photos" if os.name == "nt" else "/mnt/usb or /mnt/usb/photos"
+)
+
+DOCS = "https://code.claude.com/docs/en/"
+
+# Pages that support the access recommendation, as (title, address).
+ACCESS_DOCS = (
+    ("Blocking reads outside the project",
+     DOCS + "settings-reference#permissions-blockreadsoutsideworkingdirectories"),
+    ("What is in the .claude folder", DOCS + "claude-directory"),
+    ("How Read and Edit rules work", DOCS + "permissions#read-and-edit"),
+)
+
+# How the setting that blocks reads appears next to rules.
+SETTING_DESCRIBED = Described("Read", OTHER, "Everything outside the project")
 
 RESULTS = {"deny": "Denied", "ask": "Asks first", "allow": "Allowed"}
 
 
 def count_of(number, noun):
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def make_modal(window):
+    """Block the other windows once this one is visible.
+
+    Linux refuses to do this for a window that is not on screen yet.
+    """
+
+    def grab(event):
+        if event.widget is window:
+            window.unbind("<Visibility>")
+            window.grab_set()
+
+    window.bind("<Visibility>", grab)
+
+
+def shorten(path, limit=44):
+    """Cut the middle out of a long path, keeping both ends."""
+
+    if len(path) <= limit:
+        return path
+
+    return f"{path[:limit // 3]}…{path[-(limit - limit // 3 - 1):]}"
 
 
 class FolderSummary(ttk.Frame):
@@ -151,7 +197,7 @@ class RulesView(ttk.Frame):
     COLUMNS = {
         "path": ("Location", 330),
         "action": ("Permission", 95),
-        "tool": ("Tool", 75),
+        "tool": ("Tool", 90),
         "rule": ("Rule as written", 300),
         "note": ("No effect because of", 280),
     }
@@ -311,7 +357,7 @@ class RulesView(ttk.Frame):
                 text=row.path,
                 values=(row.action.title(), row.tool, row.rule, row.note),
                 tags=() if self.markers else (row.action,),
-                image=self.markers[row.action] if self.markers else ""
+                image=(self.markers or {}).get(row.action, "")
             )
             self.row_items[item] = row
 
@@ -343,7 +389,8 @@ class RulesView(ttk.Frame):
 
         def key(row):
             if self.sort_column == "action":
-                return RULE_TYPES.index(row.action), row.path.casefold()
+                order = (*RULE_TYPES, "setting")
+                return order.index(row.action), row.path.casefold()
 
             return (
                 getattr(row, self.sort_column).casefold(),
@@ -425,6 +472,752 @@ class RulesView(ttk.Frame):
         return [self.row_items[item] for item in dict.fromkeys(items)]
 
 
+# What each list of rules means for Claude. () means that no list has it.
+STATES = {
+    "deny": "Blocked", "ask": "Asks first", "allow": "Allowed",
+    "setting": "Blocked"
+}
+
+
+# Row colors by the first list that has the rule after saving.
+RESULT_TAGS = {
+    ("deny",): "deny", ("ask",): "ask", ("allow",): "allow",
+    ("setting",): "deny"
+}
+
+
+def state_text(places):
+    return ", ".join(STATES[place] for place in places) or "No rule"
+
+
+def reach(rule):
+    """Say in a few words what a rule covers."""
+
+    match = re.fullmatch(r"(Read|Edit)(?:\((.+)\))?", rule, re.DOTALL)
+
+    if not match:
+        return "Matching uses" if "(" in rule else "Every use"
+
+    pattern = match.group(2)
+
+    if pattern is None:
+        return "All files"
+
+    # "folder/*" also covers everything inside the subfolders.
+    folder = re.sub(r"/\*\*?$", "", pattern)
+
+    if any(char in folder for char in "*?["):
+        return "Matching files"
+
+    return "This file or folder" if folder == pattern else (
+        "All subfolders and files"
+    )
+
+
+def explain_change(change, tool, path, reads_blocked):
+    """Explain a Change in full sentences for people new to the rules."""
+
+    rule, before, after = change
+
+    if rule == BLOCK_READS:
+        if not after:
+            return (
+                "Stops blocking reads outside the project. Other rules or "
+                "Claude's permission mode then decide."
+            )
+
+        return (
+            "Blocks Claude's file tools from reading anything outside the "
+            "project, on every drive. This does not apply to files Claude "
+            "Code needs, such as your skills, and does not fully cover shell "
+            "commands."
+        )
+
+    is_file_rule = tool in ("Read", "Edit")
+    target = f"{'reading' if tool == 'Read' else 'editing'} {path}" if (
+        is_file_rule
+    ) else f"{tool} ({path})"
+
+    if before and after:
+        text = (
+            f"Changes {target} from {state_text(before).lower()} to "
+            f"{state_text(after).lower()}."
+        )
+    elif after:
+        verb = {
+            "deny": "Blocks {}.", "allow": "Allows {} without asking.",
+            "ask": "Makes Claude ask before {}."
+        }[after[0]]
+        text = verb.format(target)
+    else:
+        verb = {
+            "deny": "Stops blocking {}.", "ask": "Stops always asking before {}.",
+            "allow": "Stops allowing {} without asking."
+        }[before[0]]
+        text = verb.format(target)
+
+    if is_file_rule:
+        text += {
+            "All files": " Applies to every file on every drive.",
+            "All subfolders and files": (
+                " Applies to all its subfolders and files, including ones "
+                "added later."
+            ),
+            "Matching files": " Applies to every file that matches.",
+            "This file or folder": (
+                " Applies to this file, or to everything inside if it is a "
+                "folder."
+            ),
+        }[reach(rule)]
+
+    if not after:
+        if tool == "Read" and reads_blocked:
+            return text + (
+                " Claude still cannot read there outside the project, because "
+                "a setting blocks that. Files Claude Code needs are the "
+                "exception."
+            )
+
+        return text + " Other rules or Claude's permission mode then decide."
+
+    if not is_file_rule:
+        return text
+
+    if tool == "Read" and "deny" in after:
+        text += " Editing is blocked there too."
+    else:
+        other = "editing" if tool == "Read" else "reading"
+        text += f" This does not affect {other}."
+
+    if "deny" in after:
+        text += " Shell commands are not fully covered."
+
+    return text
+
+
+class ChangesTable(ttk.Frame):
+    """A sortable list of changes that can each be applied or skipped."""
+
+    COLUMNS = {
+        "path": ("Location", 285),
+        "tool": ("Action", 60),
+        "before": ("Now", 85),
+        "after": ("After saving", 100),
+        "reach": ("Applies to", 165),
+        "apply": ("Apply change", 105),
+    }
+
+    def __init__(self, parent, describe, on_toggle):
+        super().__init__(parent)
+
+        # describe(rule) returns the tool and path in the system's style.
+        self.describe = describe
+        self.on_toggle = on_toggle
+
+        self.rows = []
+        self.items = {}
+        self.skipped = frozenset()
+        self.reads_blocked = False
+        self.sort_column = None
+        self.descending = False
+        self.explanation = tk.StringVar()
+
+        details = ttk.Label(
+            self, textvariable=self.explanation, wraplength=870
+        )
+        details.pack(side="bottom", fill="x", pady=(8, 0))
+        details.bind("<Configure>", lambda event: details.configure(
+            wraplength=event.width
+        ))
+
+        scroll = ttk.Scrollbar(self)
+        self.tree = ttk.Treeview(
+            self, columns=tuple(self.COLUMNS), show="headings", height=4,
+            selectmode="extended", yscrollcommand=scroll.set
+        )
+        scroll.configure(command=self.tree.yview)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+
+        for name, (_, width) in self.COLUMNS.items():
+            self.tree.column(
+                name, width=width, minwidth=width,
+                stretch=name in ("path", "reach")
+            )
+            self.tree.heading(
+                name, anchor="w", command=lambda name=name: self.sort_by(name)
+            )
+
+        self.tree.bind("<Button-1>", self.click)
+        self.tree.bind("<space>", self.toggle_selected)
+        self.tree.bind("<<TreeviewSelect>>", lambda event: self.explain())
+
+    def show(self, changes, skipped, reads_blocked):
+        selected = {
+            rule for rule, item in self.items.items()
+            if item in self.tree.selection()
+        }
+        focused = self.tree.focus()
+
+        self.rows = list(changes)
+        self.skipped = frozenset(skipped)
+        self.reads_blocked = reads_blocked
+
+        self.tree.delete(*self.tree.get_children())
+        self.items.clear()
+
+        rows = [(change, self.cells(change)) for change in self.rows]
+
+        if self.sort_column:
+            column = tuple(self.COLUMNS).index(self.sort_column)
+            rows.sort(
+                key=lambda row: row[1][column].casefold(),
+                reverse=self.descending
+            )
+
+        for index, (change, cells) in enumerate(rows):
+            tag = "skipped" if change.rule in self.skipped else (
+                RESULT_TAGS.get(change.after[:1], "none")
+            )
+            self.items[change.rule] = self.tree.insert(
+                "", "end", iid=str(index), values=cells, tags=(tag,)
+            )
+
+        for name, (title, _) in self.COLUMNS.items():
+            if name == self.sort_column:
+                title += "  ▼" if self.descending else "  ▲"
+
+            self.tree.heading(name, text=title)
+
+        items = [self.items[rule] for rule in selected if rule in self.items]
+
+        if not items:
+            items = self.tree.get_children()[:1]
+
+        self.tree.selection_set(items)
+
+        if focused and items:
+            self.tree.focus(items[0])
+
+        self.explain()
+
+    def cells(self, change):
+        described = self.describe(change.rule)
+        return (
+            shorten(described.path, 42),
+            described.tool,
+            state_text(change.before),
+            state_text(change.after),
+            "Outside the project" if change.rule == BLOCK_READS
+            else reach(change.rule),
+            "☐ Skip" if change.rule in self.skipped else "☑ Apply",
+        )
+
+    def item_for(self, rule):
+        return self.items[rule]
+
+    def sort_by(self, column):
+        self.descending = column == self.sort_column and not self.descending
+        self.sort_column = column
+        self.show(self.rows, self.skipped, self.reads_blocked)
+
+    def selected_changes(self):
+        selection = self.tree.selection()
+        return [
+            change for change in self.rows
+            if self.items.get(change.rule) in selection
+        ]
+
+    def explain(self):
+        selected = self.selected_changes()
+
+        if len(selected) != 1:
+            self.explanation.set(
+                "Select one change to see what it does." if self.rows else ""
+            )
+            return
+
+        change = selected[0]
+        described = self.describe(change.rule)
+        text = explain_change(
+            change, described.tool, described.path, self.reads_blocked
+        )
+
+        if change.rule in self.skipped:
+            text = f"Skipped, so nothing changes. If applied: {text}"
+
+        self.explanation.set(f"{text}\nRule as written: {change.rule}")
+
+    def click(self, event):
+        item = self.tree.identify_row(event.y)
+        column = self.tree.identify_column(event.x)
+
+        if not item or column != f"#{len(self.COLUMNS)}":
+            return None
+
+        self.tree.focus_set()
+        self.tree.selection_set(item)
+        self.toggle([change.rule for change in self.selected_changes()])
+        return "break"
+
+    def toggle_selected(self, event=None):
+        self.toggle([change.rule for change in self.selected_changes()])
+        return "break"
+
+    def toggle(self, rules):
+        """Skip these changes, or apply them if all are skipped."""
+
+        rules = frozenset(rules)
+
+        if rules <= self.skipped:
+            self.on_toggle(self.skipped - rules)
+        else:
+            self.on_toggle(self.skipped | rules)
+
+
+class ReviewDialog(tk.Toplevel):
+    """Shows pending changes and helps correct rules with no effect."""
+
+    def __init__(
+        self, parent, before, updated, path, label,
+        find_conflicts, find_blocked, recommend, describe, on_keep, on_save
+    ):
+        super().__init__(parent)
+
+        self.before = before
+        self.requested = updated
+        self.pending = updated
+
+        # Rules whose change the user unticked.
+        self.skipped = frozenset()
+
+        self.label = label
+        self.find_conflicts = find_conflicts
+        self.find_blocked = find_blocked
+        self.recommend = recommend
+        self.describe = describe
+        self.on_keep = on_keep
+        self.on_save = on_save
+
+        self.conflicts = []
+
+        # Denials that stop Claude from using its own folder.
+        self.blocked = []
+
+        # Stronger rules the user chose to remove, as (action, rule).
+        self.removed_stronger = frozenset()
+
+        self.message = tk.StringVar()
+        self.explanation = tk.StringVar()
+        self.access_title = tk.StringVar()
+        self.access_text = tk.StringVar()
+        self.count = tk.StringVar()
+
+        self.title("Review permission changes")
+        self.geometry("920x720")
+        self.minsize(900, 680)
+        self.transient(parent)
+
+        self.create_header(path)
+        self.create_controls()
+        self.create_access_panel()
+        self.create_conflict_panel()
+
+        self.changes = ChangesTable(self, self.describe_change, self.skip)
+        self.changes.pack(fill="both", expand=True, padx=15, pady=5)
+
+        self.bind("<Escape>", lambda event: self.destroy())
+        self.bind("<Control-s>", lambda event: self.save())
+
+        self.refresh()
+        make_modal(self)
+        self.focus_set()
+
+    def create_header(self, path):
+        action = "Updating" if path.exists() else "Creating"
+
+        self.header = ttk.Frame(self, padding=(15, 12, 15, 8))
+        self.header.pack(fill="x")
+
+        ttk.Label(
+            self.header, text="Review permission changes",
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self.header, text=f"{action} {path}", style="Accent.TLabel",
+            wraplength=870
+        ).pack(anchor="w", pady=(6, 0))
+
+    def create_controls(self):
+        bar = ttk.Frame(self, padding=15)
+        bar.pack(side="bottom", fill="x")
+
+        ttk.Label(bar, textvariable=self.count).pack(side="left")
+
+        # macOS ignores button backgrounds, so white text would be unreadable.
+        native = self.tk.call("tk", "windowingsystem") == "aqua"
+        colors = {} if native else {
+            "background": "#16803C",
+            "foreground": "white",
+            "activebackground": "#116530",
+            "activeforeground": "white"
+        }
+
+        self.save_button = tk.Button(
+            bar,
+            command=self.save,
+            **colors,
+            font=(UI_FONT, 10, "bold"),
+            relief="flat",
+            cursor="hand2",
+            padx=20,
+            pady=7
+        )
+        self.save_button.pack(side="right")
+
+        ttk.Button(
+            bar, text="Cancel", command=self.destroy
+        ).pack(side="right", padx=8)
+
+        self.undo_button = ttk.Button(
+            bar, text="Undo corrections", command=self.undo
+        )
+        self.undo_button.pack(side="right")
+
+        ttk.Label(
+            self, textvariable=self.message, style="Ask.TLabel",
+            wraplength=870, padding=(15, 0)
+        ).pack(side="bottom", fill="x")
+
+    def create_access_panel(self):
+        self.access_panel = ttk.Frame(self, padding=(15, 0, 15, 10))
+
+        ttk.Label(
+            self.access_panel, textvariable=self.access_title,
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self.access_panel, textvariable=self.access_text, wraplength=870
+        ).pack(anchor="w", pady=(2, 6))
+
+        links = ttk.Frame(self.access_panel)
+        links.pack(anchor="w")
+
+        ttk.Label(
+            links, text="Claude Code docs:", style="Muted.TLabel"
+        ).pack(side="left")
+
+        self.doc_links = [
+            ttk.Button(
+                links, text=title, style="Link.TButton", cursor="hand2",
+                command=lambda url=url: webbrowser.open(url)
+            )
+            for title, url in ACCESS_DOCS
+        ]
+
+        for link in self.doc_links:
+            link.pack(side="left", padx=(8, 0))
+
+        self.access_buttons = ttk.Frame(self.access_panel)
+        self.accept_button = ttk.Button(
+            self.access_buttons, text="Use recommended access",
+            command=self.accept_recommended
+        )
+        self.accept_button.pack(side="left")
+        self.keep_button = ttk.Button(
+            self.access_buttons, text="Keep my rules",
+            command=self.keep_rules
+        )
+        self.keep_button.pack(side="left", padx=5)
+
+    def create_conflict_panel(self):
+        self.conflict_panel = ttk.Frame(self, padding=(15, 0, 15, 8))
+
+        ttk.Label(
+            self.conflict_panel, text="Rules that would have no effect",
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            self.conflict_panel, textvariable=self.explanation,
+            style="Muted.TLabel", wraplength=870
+        ).pack(anchor="w", pady=(2, 6))
+
+        buttons = ttk.Frame(self.conflict_panel)
+        buttons.pack(side="bottom", fill="x", pady=(8, 0))
+
+        self.drop_button = ttk.Button(buttons, command=self.drop_unused)
+        self.drop_button.pack(side="left")
+
+        self.stronger_button = ttk.Button(
+            buttons, command=self.remove_stronger
+        )
+        self.stronger_button.pack(side="left", padx=5)
+
+        frame = ttk.Frame(self.conflict_panel)
+        frame.pack(fill="both", expand=True)
+
+        self.conflict_list = ttk.Treeview(
+            frame, columns=("weak", "strong"), show="headings", height=5
+        )
+        self.conflict_list.heading(
+            "weak", text="Rule with no effect", anchor="w"
+        )
+        self.conflict_list.heading("strong", text="Overridden by", anchor="w")
+
+        scroll = ttk.Scrollbar(frame, command=self.conflict_list.yview)
+        self.conflict_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.conflict_list.pack(fill="both", expand=True)
+
+        self.conflict_list.bind(
+            "<<TreeviewSelect>>", lambda event: self.update_corrections()
+        )
+
+    def describe_change(self, rule):
+        if rule == BLOCK_READS:
+            return SETTING_DESCRIBED
+
+        return self.describe(self.label, rule)
+
+    def skip(self, rules):
+        self.skipped = frozenset(rules)
+        self.refresh()
+
+    def result(self):
+        """Return the settings to save, without the skipped changes."""
+
+        return keep_original(self.before, self.pending, self.skipped)
+
+    def correct(self, correction):
+        """Apply a correction, even to rules whose change was skipped."""
+
+        result = self.result()
+        affected = {
+            rule for _, _, rule in diff_rules(result, correction(result))
+        }
+        self.pending = correction(self.pending)
+        self.skipped -= affected
+        self.refresh()
+
+    def text_for(self, label, action, rule):
+        described = self.describe(label, rule)
+        return (
+            f"{action.title()} {described.tool}  {shorten(described.path)}"
+            f"  ({label})"
+        )
+
+    def refresh(self):
+        rows = list_changes(self.before, self.pending)
+        self.skipped &= {change.rule for change in rows}
+
+        result = self.result()
+        self.conflicts, problems = self.find_conflicts(result)
+        changes = diff_rules(self.before, result)
+
+        self.changes.show(rows, self.skipped, blocks_reads(result))
+
+        self.conflict_list.delete(*self.conflict_list.get_children())
+
+        for index, conflict in enumerate(self.conflicts):
+            self.conflict_list.insert(
+                "", "end", iid=str(index), values=(
+                    self.text_for(
+                        conflict.label, conflict.action, conflict.rule
+                    ),
+                    self.text_for(
+                        conflict.by_label, conflict.by_action,
+                        conflict.by_rule
+                    )
+                )
+            )
+
+        # Leave the room to the changes when there are few conflicts.
+        self.conflict_list.configure(
+            height=min(max(len(self.conflicts), 1), 5 - 2 * bool(
+                self.find_blocked(result)
+            ))
+        )
+
+        if self.conflicts:
+            self.conflict_panel.pack(fill="x", after=self.header)
+        else:
+            self.conflict_panel.pack_forget()
+
+        self.update_access(changes)
+        self.update_corrections()
+        self.update_message(changes, problems)
+
+        applied = len(rows) - len(self.skipped)
+        self.count.set(
+            "No changes left to save" if not applied
+            else f"{applied} of {count_of(len(rows), 'change')} selected"
+            if self.skipped else count_of(len(rows), "pending change")
+        )
+        self.save_button.configure(
+            text=(
+                "Save anyway" if self.conflicts or self.blocked
+                else "Save changes"
+            ),
+            state="normal" if changes else "disabled"
+        )
+        self.undo_button.state([
+            "disabled" if self.pending == self.requested else "!disabled"
+        ])
+
+    def update_access(self, changes):
+        """Warn about blocked files, or explain the recommendation."""
+
+        self.blocked = self.find_blocked(self.result())
+
+        if self.blocked:
+            self.access_title.set("Claude needs files that these rules block")
+            self.access_text.set("\n".join(
+                f"{self.text_for(self.label, 'deny', rule)}  stops: "
+                f"{', '.join(needs)}"
+                for rule, needs in self.blocked
+            ) + (
+                "\nAn allow rule cannot make an exception. The recommended "
+                "access replaces these rules: Claude's file tools can read "
+                "only the project and the files Claude Code needs. Your "
+                "login, account details and SSH keys stay denied."
+            ))
+            self.access_buttons.pack(anchor="w", pady=(8, 0))
+        elif ("+", "setting", BLOCK_READS) in changes:
+            self.access_title.set("Recommended Claude access")
+            self.access_text.set(
+                "Claude's file tools can read only the project and the files "
+                "Claude Code needs, on every drive. To open another folder, "
+                "list it under additionalDirectories; allow rules cannot. "
+                "Shell commands are not fully covered. Needs Claude Code "
+                "2.1.257 or later."
+            )
+            self.access_buttons.pack_forget()
+        else:
+            self.access_panel.pack_forget()
+            return
+
+        self.access_panel.pack(fill="x", after=self.header)
+
+    def accept_recommended(self):
+        blocking = [rule for rule, _ in self.blocked]
+        self.correct(lambda data: self.recommend(data, blocking))
+
+    def keep_rules(self):
+        self.on_keep({rule for rule, _ in self.blocked})
+        self.refresh()
+
+    def update_message(self, changes, problems):
+        lines = list(problems)
+
+        if ("+", "setting", BLOCK_READS) in changes and any(
+            sign == "-" and action == "deny" for sign, action, _ in changes
+        ):
+            lines.append(
+                "Removing blocks gives Claude more access than before. Select "
+                "a line to see what it changes."
+            )
+
+        # Removing a rule that was never saved does not add access.
+        if any(
+            sign == "-" and (action, rule) in self.removed_stronger
+            for sign, action, rule in changes
+        ):
+            lines.append(
+                "Removing a stronger rule gives Claude more access than "
+                "before. Check the list above."
+            )
+
+        if self.label == "Shared" and any(
+            sign == "+" and action == "allow" for sign, action, _ in changes
+        ):
+            lines.append(
+                "Shared allow rules apply only after you trust this "
+                "workspace in Claude Code."
+            )
+
+        self.message.set("\n".join(lines))
+
+    def chosen(self):
+        """Return the selected conflicts, or all when none are selected."""
+
+        selected = self.conflict_list.selection()
+        return [self.conflicts[int(item)] for item in selected] or (
+            self.conflicts
+        )
+
+    def unused_rules(self):
+        return {
+            (c.action, c.rule) for c in self.chosen() if c.label == self.label
+        }
+
+    def stronger_rules(self):
+        return {
+            (c.by_action, c.by_rule) for c in self.chosen()
+            if c.by_label == self.label
+        }
+
+    def update_corrections(self):
+        unused = len(self.unused_rules())
+        stronger = len(self.stronger_rules())
+
+        self.drop_button.configure(
+            text=f"Remove {count_of(unused, 'rule')} with no effect "
+                 "(suggested)" if unused else "Remove rules with no effect"
+        )
+        self.drop_button.state(["!disabled" if unused else "disabled"])
+
+        self.stronger_button.configure(
+            text=f"Remove {count_of(stronger, 'overriding rule')} instead"
+            if stronger else "Remove overriding rules instead"
+        )
+        self.stronger_button.state(
+            ["!disabled" if stronger else "disabled"]
+        )
+
+        text = (
+            "Deny beats ask, and ask beats allow, across global, shared and "
+            "personal settings. Corrections apply to the selected rows, or "
+            "to all of them."
+        )
+
+        others = sorted(
+            {
+                label for c in self.chosen() for label in (c.label, c.by_label)
+            } - {self.label}
+        )
+
+        if others:
+            text += (
+                f" To change a rule in {' or '.join(others)} settings, "
+                "switch the configuration scope."
+            )
+
+        self.explanation.set(text)
+
+    def drop_unused(self):
+        unused = self.unused_rules()
+        self.correct(lambda data: remove_rules(data, unused))
+
+    def remove_stronger(self):
+        stronger = self.stronger_rules()
+        self.removed_stronger = self.removed_stronger | stronger
+        self.correct(lambda data: remove_rules(data, stronger))
+
+    def undo(self):
+        self.pending = self.requested
+        self.removed_stronger = frozenset()
+        self.refresh()
+
+    def save(self):
+        result = self.result()
+
+        if diff_rules(self.before, result) and self.on_save(result):
+            self.destroy()
+
+
 class ManualEntryDialog(tk.Toplevel):
     """Asks for a path that is not connected or not listed."""
 
@@ -450,7 +1243,7 @@ class ManualEntryDialog(tk.Toplevel):
         ttk.Label(
             body,
             text=(
-                "Type the full path, for example Y:\\ or Y:\\Photos. "
+                f"Type the full path, for example {EXAMPLE_PATHS}. "
                 "It does not need to be connected."
             ),
             style="Muted.TLabel"
@@ -481,6 +1274,7 @@ class ManualEntryDialog(tk.Toplevel):
 
         self.bind("<Return>", lambda event: self.add())
         self.bind("<Escape>", lambda event: self.destroy())
+        make_modal(self)
         entry.focus_set()
 
     def add(self):

@@ -3,11 +3,26 @@
 import ctypes
 import json
 import os
+import sys
 import tkinter as tk
 
-from pathlib import Path
 from tkinter import scrolledtext, ttk
 
+from claude_rules import user_folder
+
+
+# Fonts that come with each system. Tk quietly substitutes missing ones.
+if os.name == "nt":
+    UI_FONT, MONO_FONT = "Segoe UI", "Consolas"
+    MINIMUM_SIZE = (1040, 740)
+else:
+    if sys.platform == "darwin":
+        UI_FONT, MONO_FONT = "Helvetica Neue", "Menlo"
+    else:
+        UI_FONT, MONO_FONT = "DejaVu Sans", "DejaVu Sans Mono"
+
+    # The usual fonts are wider and taller than on Windows.
+    MINIMUM_SIZE = (1240, 800)
 
 THEMES = ("System", "Light", "Dark")
 
@@ -56,9 +71,8 @@ TAG_COLORS = {
     "deny": "deny",
     "ask": "ask",
     "allow": "allow",
-    "removed": "deny",
     "warning": "ask",
-    "added": "allow",
+    "skipped": "muted",
     "drive": "accent",
     "group": "accent",
 }
@@ -82,7 +96,7 @@ class ScrolledText(scrolledtext.ScrolledText):
 
 
 def preference_path():
-    return Path.home() / ".claude" / "permission-manager.json"
+    return user_folder() / "permission-manager.json"
 
 
 def load_preferences():
@@ -144,8 +158,25 @@ def apply_theme(root, palette):
         _style_clam(style, palette)
 
     style.configure("Treeview", rowheight=25)
-    style.configure("Title.TLabel", font=("Segoe UI", 16, "bold"))
-    style.configure("Heading.TLabel", font=("Segoe UI", 10, "bold"))
+    style.configure("Title.TLabel", font=(UI_FONT, 16, "bold"))
+    style.configure("Heading.TLabel", font=(UI_FONT, 10, "bold"))
+
+    # A button, so that links also work from the keyboard.
+    style.layout("Link.TButton", [("Button.focus", {"children": [
+        ("Button.label", {"sticky": "nswe"})
+    ]})])
+    style.configure(
+        "Link.TButton", font=(UI_FONT, 9, "underline"), padding=0, width=-1,
+        foreground=palette["accent"]
+    )
+    style.map("Link.TButton", foreground=[("active", palette["text"])])
+
+    if not native:
+        style.configure("Link.TButton", background=palette["window"])
+        style.map(
+            "Link.TButton", background=[("active", palette["window"])]
+        )
+
     style.configure("Line.TFrame", background=palette["border"])
     style.configure("Muted.TLabel", foreground=palette["muted"])
     style.configure("Accent.TLabel", foreground=palette["accent"])
@@ -156,6 +187,18 @@ def apply_theme(root, palette):
         )
 
     style_widgets(root, palette)
+
+
+def keep_controls_visible(split, controls, padding):
+    """Widen the left pane when its buttons do not fit after a resize."""
+
+    def adjust():
+        needed = controls.winfo_reqwidth() + 2 * padding
+
+        if split.winfo_exists() and split.sashpos(0) < needed:
+            split.sashpos(0, needed)
+
+    split.bind("<Configure>", lambda event: split.after_idle(adjust))
 
 
 def checkbox_images(root, palette):
@@ -298,13 +341,17 @@ def style_widgets(widget, palette):
 
     elif isinstance(widget, ttk.Combobox):
         popup = widget.tk.call("ttk::combobox::PopdownWindow", widget)
-        widget.tk.call(
-            f"{popup}.f.l", "configure",
-            "-background", palette["field"],
-            "-foreground", palette["text"],
-            "-selectbackground", palette["selected"],
-            "-selectforeground", palette["selected_text"]
-        )
+        choices = f"{popup}.f.l"
+
+        # Tk 9 on macOS opens a native menu, which has no list to color.
+        if int(widget.tk.call("winfo", "exists", choices)):
+            widget.tk.call(
+                choices, "configure",
+                "-background", palette["field"],
+                "-foreground", palette["text"],
+                "-selectbackground", palette["selected"],
+                "-selectforeground", palette["selected_text"]
+            )
 
     if isinstance(widget, (tk.Text, ttk.Treeview)):
         for tag, color in TAG_COLORS.items():

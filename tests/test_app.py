@@ -108,30 +108,32 @@ class SensitiveFiles(AppTestCase):
         self.assertNotIn("Read(/.aws/credentials)", rules)
 
 
-class ConflictWarnings(AppTestCase):
+class Conflicts(AppTestCase):
+
+    def new_conflicts(self, app, **permissions):
+        conflicts, problems = app.new_conflicts({"permissions": permissions})
+        self.assertEqual(problems, [])
+        return [
+            (c.label, c.rule, c.by_label, c.by_rule) for c in conflicts
+        ]
 
     def test_new_allow_blocked_by_user_settings_is_reported(self):
         self.write_settings(self.home, {"deny": ["Read"]})
-        app = self.open_app()
 
-        warnings = app.new_warnings(
-            {"permissions": {"allow": ["Read(/src/**)"]}}
+        self.assertEqual(
+            self.new_conflicts(self.open_app(), allow=["Read(/src/**)"]),
+            [("Personal", "Read(/src/**)", "Global", "Read")]
         )
-
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("Read(/src/**)", warnings[0])
-        self.assertIn("User", warnings[0])
 
     def test_new_deny_that_disables_other_project_file_is_reported(self):
         self.write_settings(self.project, {"allow": ["Read(/src/**)"]})
-        app = self.open_app()
 
-        warnings = app.new_warnings({"permissions": {"deny": ["Read(/**)"]}})
+        self.assertEqual(
+            self.new_conflicts(self.open_app(), deny=["Read(/**)"]),
+            [("Shared", "Read(/src/**)", "Personal", "Read(/**)")]
+        )
 
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("Shared", warnings[0])
-
-    def test_existing_conflict_shows_in_overview_not_as_new_warning(self):
+    def test_existing_conflict_shows_in_overview_not_as_new(self):
         self.write_settings(
             self.project,
             {"deny": ["Read(/**)"], "allow": ["Read(/a)"]},
@@ -139,7 +141,7 @@ class ConflictWarnings(AppTestCase):
         )
         app = self.open_app()
 
-        self.assertEqual(app.new_warnings(app.data), [])
+        self.assertEqual(app.new_conflicts(app.data), ([], []))
 
         notes = {row.rule: row.note for row in app.rules.visible_rows()}
         self.assertEqual(notes["Read(/**)"], "")
@@ -148,12 +150,11 @@ class ConflictWarnings(AppTestCase):
     def test_unreadable_other_settings_are_reported(self):
         path = self.write_settings(self.home, {})
         path.write_text("{broken", encoding="utf-8")
-        app = self.open_app()
 
-        warnings = app.new_warnings({"permissions": {"allow": ["Read(/a)"]}})
+        _, problems = self.open_app().new_conflicts({})
 
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("Could not check User settings", warnings[0])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("Could not check Global settings", problems[0])
 
 
 class Backups(AppTestCase):

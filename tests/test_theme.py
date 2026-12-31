@@ -42,6 +42,14 @@ class Themes(AppTestCase):
             {"theme": "System", "rule_colors": "Rows"}
         )
 
+    def test_dropdowns_without_a_tk_list_are_left_alone(self):
+        # As in Tk 9 on macOS, which opens a native menu instead.
+        app = self.open_app()
+        popup = app.tk.call("ttk::combobox::PopdownWindow", app.scope_box)
+        app.tk.call("destroy", f"{popup}.f.l")
+
+        app.set_theme("Dark")
+
     def test_windows_opened_in_dark_mode_are_dark(self):
         app = self.open_app()
         app.set_theme("Dark")
@@ -140,17 +148,64 @@ class SmallestWindow(AppTestCase):
         app.deiconify()
         app.update()
 
-        for widget in (app.scope_box, app.presets):
+        for widget in (
+            app.scope_box, app.presets, app.tree_controls, app.type_controls
+        ):
+            if widget is app.type_controls:
+                app.tabs.select(app.type_tab)
+                app.update()
+
             with self.subTest(widget=str(widget)):
                 self.assertTrue(widget.winfo_ismapped())
                 self.assertGreaterEqual(
-                    widget.winfo_width(), widget.winfo_reqwidth()
+                    widget.winfo_width(), widget.winfo_reqwidth(),
+                    f"window {app.winfo_width()}, "
+                    f"screen {app.winfo_screenwidth()}"
                 )
                 self.assertGreaterEqual(
                     widget.winfo_height(), widget.winfo_reqheight()
                 )
 
+        app.tabs.select(app.editor)
+        app.update()
         self.assertGreater(app.preview.winfo_height(), 30)
+
+    def test_resizing_makes_room_for_the_buttons_on_the_left(self):
+        app = self.open_app()
+
+        # Both sizes must fit on a small screen, or nothing is resized.
+        app.minsize(800, 500)
+        app.deiconify()
+
+        for tab, controls in (
+            (app.editor, app.tree_controls), (app.type_tab, app.type_controls)
+        ):
+            app.tabs.select(tab)
+            app.geometry("900x600")
+            app.update()
+
+            split = controls.master.master
+            split.sashpos(0, 120)
+            app.update()
+            app.geometry("920x600")
+            app.update()
+
+            self.assertGreaterEqual(
+                controls.winfo_width(), controls.winfo_reqwidth()
+            )
+
+
+class ExtensionLists(AppTestCase):
+
+    def test_extensions_wrap_inside_the_visible_width(self):
+        app = self.open_app()
+        app.geometry("{}x{}".format(*app.minsize()))
+        app.deiconify()
+        app.tabs.select(app.type_tab)
+        app.update()
+
+        for label in app.extension_labels:
+            self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width())
 
 
 class Launcher(AppTestCase):

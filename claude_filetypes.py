@@ -6,7 +6,7 @@ from tkinter import ttk, messagebox
 from claude_drives import SystemPermissionManager
 from claude_permissions import ACTIONS
 from claude_rules import apply_changes
-from claude_theme import ScrolledText
+from claude_theme import MONO_FONT, ScrolledText, keep_controls_visible
 
 
 FILE_TYPES = {
@@ -146,29 +146,30 @@ class FileTypePermissionManager(SystemPermissionManager):
             style="Heading.TLabel"
         ).pack(anchor="w", pady=(0, 8))
 
-        controls = ttk.Frame(left)
-        controls.pack(fill="x", pady=(0, 8))
+        self.type_controls = ttk.Frame(left)
+        self.type_controls.pack(fill="x", pady=(0, 8))
+        keep_controls_visible(split, self.type_controls, 8)
 
         ttk.Button(
-            controls,
+            self.type_controls,
             text="Select all",
             command=lambda: self.select_categories(True)
         ).pack(side="left")
 
         ttk.Button(
-            controls,
+            self.type_controls,
             text="Clear all",
             command=lambda: self.select_categories(False)
         ).pack(side="left", padx=5)
 
         ttk.Button(
-            controls,
+            self.type_controls,
             text="Media",
             command=self.select_media
         ).pack(side="left")
 
         ttk.Button(
-            controls,
+            self.type_controls,
             text="Sensitive files",
             command=self.select_sensitive
         ).pack(side="left", padx=5)
@@ -202,13 +203,16 @@ class FileTypePermissionManager(SystemPermissionManager):
             )
         )
 
-        canvas.bind(
-            "<Configure>",
-            lambda event: canvas.itemconfigure(
-                window,
-                width=event.width
-            )
-        )
+        self.extension_labels = []
+
+        def fit_width(event):
+            canvas.itemconfigure(window, width=event.width)
+
+            # Leave room for the indent and row padding.
+            for label in self.extension_labels:
+                label.configure(wraplength=event.width - 60)
+
+        canvas.bind("<Configure>", fit_width)
 
         canvas.configure(yscrollcommand=scrollbar.set)
 
@@ -229,14 +233,15 @@ class FileTypePermissionManager(SystemPermissionManager):
                 command=self.update_type_preview
             ).pack(anchor="w")
 
-            ttk.Label(
+            label = ttk.Label(
                 row,
                 text="  ".join(
                     name.removeprefix("*") for name in names
                 ),
-                style="Muted.TLabel",
-                wraplength=500
-            ).pack(anchor="w", padx=22)
+                style="Muted.TLabel"
+            )
+            label.pack(anchor="w", padx=22)
+            self.extension_labels.append(label)
 
             ttk.Frame(content, height=1, style="Line.TFrame").pack(
                 fill="x"
@@ -330,7 +335,7 @@ class FileTypePermissionManager(SystemPermissionManager):
 
         self.type_preview = ScrolledText(
             right,
-            font=("Consolas", 10),
+            font=(MONO_FONT, 10),
             wrap="none",
             height=12,
             state="disabled"
@@ -455,7 +460,8 @@ class FileTypePermissionManager(SystemPermissionManager):
 
                 return ["//**/"]
 
-            return ["/**/" if recursive else "/"]
+            base = self.location_for(self.project)
+            return [f"{base}/**/" if recursive else f"{base}/"]
 
         paths = self.selected_paths()
 

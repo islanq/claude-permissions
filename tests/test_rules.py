@@ -1,3 +1,4 @@
+import os
 import unittest
 
 from pathlib import PurePosixPath, PureWindowsPath
@@ -58,10 +59,19 @@ class Conflicts(unittest.TestCase):
     def test_user_deny_overrides_project_relative_allow(self):
         self.assertEqual(
             overridden(
-                user(deny=["Read(//P/work/**)"]),
+                user(deny=["Read(//p/work/**)"]),
                 project(allow=["Read(/src/**)"])
             ),
-            [("Read(/src/**)", "Read(//P/work/**)")]
+            [("Read(/src/**)", "Read(//p/work/**)")]
+        )
+
+    def test_letter_case_matters_only_outside_windows(self):
+        self.assertEqual(
+            overridden(user(
+                deny=["Read(//p/Work/**)"], allow=["Read(//p/work/a)"]
+            )),
+            [("Read(//p/work/a)", "Read(//p/Work/**)")]
+            if os.name == "nt" else []
         )
 
     def test_slash_rule_in_user_settings_is_relative_to_user_folder(self):

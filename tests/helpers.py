@@ -1,4 +1,6 @@
+import faulthandler
 import json
+import os
 import tempfile
 import unittest
 
@@ -10,6 +12,10 @@ class AppTestCase(unittest.TestCase):
     """Run the real app against a throwaway home folder and project."""
 
     def setUp(self):
+        # A window that never settles would otherwise hang the whole run.
+        faulthandler.dump_traceback_later(60, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
 
@@ -23,6 +29,11 @@ class AppTestCase(unittest.TestCase):
         patcher = mock.patch.object(Path, "home", return_value=self.home)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
         self.dialogs = []
 

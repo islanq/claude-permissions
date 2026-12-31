@@ -6,11 +6,26 @@ import re
 
 from collections import namedtuple
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 # Strongest first: Claude Code checks deny, then ask, then allow.
 RULE_TYPES = ("deny", "ask", "allow")
+
+# Refuses file reads outside the project, except files Claude Code needs.
+BLOCK_READS = "blockReadsOutsideWorkingDirectories"
+
+# What Claude opens in its own folder with its file tools, as
+# (name, tools, paths). Settings and skills themselves load without rules.
+CLAUDE_NEEDS = (
+    ("skills and other instructions", ("Read",), (
+        "skills/*", "agents/*", "commands/*", "rules/*", "plugins/*",
+        "CLAUDE.md"
+    )),
+    ("memory", ("Read", "Edit"), ("projects/*/memory/*",)),
+    ("plans", ("Read", "Edit"), ("plans/*",)),
+    ("saved tool results", ("Read",), ("projects/*/*/tool-results/*",)),
+)
 
 # Characters with special meaning in patterns. Parentheses are literal.
 SPECIAL_CHARACTERS = "*?[]!\\\r\n"
@@ -32,10 +47,21 @@ Match = namedtuple("Match", "label action rule base")
 # lists every rule that affects the path.
 Access = namedtuple("Access", "read edit inside related")
 
+# How one rule or setting changes. "before" and "after" name the lists that
+# contain it, such as ("deny",), and are empty when nothing does.
+Change = namedtuple("Change", "rule before after")
+
 # Groups for rules that do not belong to one drive.
 ALL_DRIVES = "All drives"
 RELATIVE = "Current folder"
 OTHER = "Other tools"
+
+
+def user_folder():
+    """Return the folder with Claude Code's global settings."""
+
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override).resolve() if override else Path.home() / ".claude"
 
 
 def check_literal(text):
@@ -67,6 +93,164 @@ def apply_changes(data, changes):
 
     if not permissions and "permissions" not in data:
         del updated["permissions"]
+
+    return updated
+
+
+def remove_rules(data, rules):
+    """Return a copy of the settings without some (action, rule) pairs.
+
+    ("setting", name) removes a permission setting instead of a rule.
+    """
+
+    updated = copy.deepcopy(data)
+    permissions = updated.get("permissions", {})
+
+    for key in RULE_TYPES:
+        if key in permissions:
+            permissions[key] = [
+                rule for rule in permissions[key] if (key, rule) not in rules
+            ]
+
+    for action, name in rules:
+        if action == "setting":
+            permissions.pop(name, None)
+
+    return updated
+
+
+def diff_rules(before, after):
+    """List the differences as ("-" or "+", action, rule)."""
+
+    changes = []
+
+    for key in RULE_TYPES:
+        old = set(before.get("permissions", {}).get(key, []))
+        new = set(after.get("permissions", {}).get(key, []))
+
+        changes += [("-", key, rule) for rule in sorted(old - new)]
+        changes += [("+", key, rule) for rule in sorted(new - old)]
+
+    old, new = blocks_reads(before), blocks_reads(after)
+
+    if old != new:
+        changes.append(("+" if new else "-", "setting", BLOCK_READS))
+
+    return changes
+
+
+def list_changes(before, after):
+    """List each changed rule once, as a Change."""
+
+    def places(data, rule):
+        if rule == BLOCK_READS:
+            return ("setting",) if blocks_reads(data) else ()
+
+        permissions = data.get("permissions", {})
+        return tuple(
+            key for key in RULE_TYPES if rule in permissions.get(key, [])
+        )
+
+    return [
+        Change(rule, places(before, rule), places(after, rule))
+        for rule in dict.fromkeys(
+            rule for _, _, rule in diff_rules(before, after)
+        )
+    ]
+
+
+def keep_original(before, after, rules):
+    """Return a copy of after in which some rules stay as in before."""
+
+    updated = copy.deepcopy(after)
+
+    if not rules:
+        return updated
+
+    old = before.get("permissions", {})
+    new = updated.setdefault("permissions", {})
+
+    for key in RULE_TYPES:
+        if key not in old and key not in new:
+            continue
+
+        originals, wanted = old.get(key, []), new.get(key, [])
+
+        # The order matters for rules that start with "!".
+        new[key] = [
+            rule for rule in originals if rule in rules or rule in wanted
+        ] + [
+            rule for rule in wanted
+            if rule not in rules and rule not in originals
+        ]
+
+        if not new[key] and key not in old:
+            del new[key]
+
+    if BLOCK_READS in rules:
+        new.pop(BLOCK_READS, None)
+
+        if BLOCK_READS in old:
+            new[BLOCK_READS] = old[BLOCK_READS]
+
+    return updated
+
+
+def blocks_reads(data):
+    return data.get("permissions", {}).get(BLOCK_READS) is True
+
+
+def blocked_needs(source, home, cwd, folder):
+    """List denials that stop Claude from using its own folder.
+
+    Returns (rule, names of what stops working). Rules that cover only
+    part of a need, such as a single skill, are left alone.
+    """
+
+    blocked = []
+
+    for rule in source.permissions.get("deny", []):
+        parsed = _parse(rule, source.base, home, cwd)
+
+        if not parsed:
+            continue
+
+        tool, pattern = parsed
+        needs = [
+            name for name, tools, paths in CLAUDE_NEEDS
+            if tool in tools and any(
+                _covers(pattern, _fold(_segments(folder) + path.split("/")))
+                for path in paths
+            )
+        ]
+
+        if needs:
+            blocked.append((rule, needs))
+
+    return blocked
+
+
+def recommended_access(data, blocking, home, folder):
+    """Replace blocking denials with a setting that spares Claude's files.
+
+    The login, account details and SSH keys stay denied by name.
+    """
+
+    if folder == home / ".claude":
+        private = ["~/.claude/.credentials.json", "~/.claude.json"]
+    else:
+        location = absolute_location(folder)
+        private = [f"{location}/.credentials.json", f"{location}/.claude.json"]
+
+    updated = remove_rules(data, {("deny", rule) for rule in blocking})
+    denied = updated.get("permissions", {}).get("deny", [])
+
+    updated = apply_changes(updated, [
+        ("deny", rule)
+        for rule in (f"Read({path})" for path in (*private, "~/.ssh/**"))
+        if rule not in denied
+    ])
+    updated.setdefault("permissions", {})[BLOCK_READS] = True
 
     return updated
 
@@ -139,16 +323,22 @@ def _parse(rule, base, home, cwd):
         if "/" not in pattern:
             start.append("**")
 
-    path = start + [part for part in rest.split("/") if part]
-
-    if os.name == "nt":
-        path = [part.casefold() for part in path]
+    path = _fold(start + [part for part in rest.split("/") if part])
 
     # Matching a folder covers its contents, so a final * and ** are equal.
     if path and path[-1] == "**":
         path[-1] = "*"
 
     return tool, path or ["*"]
+
+
+def _fold(segments):
+    """Ignore case where the file system does."""
+
+    if os.name == "nt":
+        return [part.casefold() for part in segments]
+
+    return segments
 
 
 def _segments(path):
@@ -204,10 +394,7 @@ def _reaches_into(pattern, folder):
 def folder_access(sources, home, cwd, path, is_folder):
     """Summarize which rules decide access to a path."""
 
-    segments = _segments(path)
-
-    if os.name == "nt":
-        segments = [part.casefold() for part in segments]
+    segments = _fold(_segments(path))
 
     # Asking about a folder means asking about everything in it.
     target = segments + ["*"] if is_folder else segments
