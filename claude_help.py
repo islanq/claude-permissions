@@ -270,6 +270,16 @@ If the file is part of the git repository, its rules that allow something also w
 
 # When changes apply
 Claude Code picks up most changes while it runs. After you lift a block on reading files outside the project, restart each session. [[reload]]
+The same applies after you lift the block on editing. [[block-writes]]
+
+# Check whether Claude uses your changes
+The text at the bottom right compares your last save with the time Claude started. Claude Code does not tell other programs which settings it has loaded, so this is the best available sign.
+In use: Claude started after your last change.
+Claude started before your last change: it probably uses the change already, and a full restart makes sure.
+Not fully in use until you restart Claude: running sessions keep the old settings for part of the change.
+
+After saving, the app reminds you and can restart the Claude app for you. Quit Claude in a terminal yourself. Turn the reminder off or on with Settings > Remind me to restart Claude.
+It finds programs named "claude", and only counts changes you saved with this app.
 """),
 
     Topic("Permission modes", "\nThe permission mode decides what happens "

@@ -34,6 +34,14 @@ class AppTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDECODE", None)
+
+        # Claude may well be running while the tests do.
+        patcher = mock.patch(
+            "claude_permissions.running_claude", return_value=[]
+        )
+        self.running = patcher.start()
+        self.addCleanup(patcher.stop)
 
         self.dialogs = []
 

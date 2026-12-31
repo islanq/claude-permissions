@@ -40,7 +40,7 @@ class Themes(AppTestCase):
         self.assertEqual(
             claude_theme.load_preferences(),
             {"theme": "System", "rule_colors": "Rows",
-             "records_notice": "Show"}
+             "records_notice": "Show", "restart_reminder": "On"}
         )
 
     def test_dropdowns_without_a_tk_list_are_left_alone(self):
