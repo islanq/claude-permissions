@@ -62,6 +62,7 @@ from claude_running import (
 from claude_settings import (
     ACCESS, CHOICES, RECORD_REASONS, access_text, describe_setting
 )
+from claude_status import Statuses
 from claude_theme import ScrolledText
 from claude_views import (
     FolderSummary,
@@ -236,6 +237,10 @@ class PermissionManager(tk.Tk):
         self.original_bytes = None
         self.data = {}
         self.paths = {}
+
+        # For each tree item: (is it a folder, where a link leads, its tags).
+        self.places = {}
+        self.statuses = None
 
         # Tree rows whose checkbox is on.
         self.checked = set()
@@ -772,10 +777,13 @@ class PermissionManager(tk.Tk):
 
         self.tree = ttk.Treeview(
             tree_frame,
-            show="tree",
+            columns=("status",),
             selectmode="extended"
         )
-        self.tree.column("#0", width=370)
+        self.tree.heading("#0", text="Name", anchor="w")
+        self.tree.heading("status", text="Permission now", anchor="w")
+        self.tree.column("#0", width=300)
+        self.tree.column("status", width=150, minwidth=120, stretch=False)
 
         scrollbar = ttk.Scrollbar(
             tree_frame,
@@ -947,6 +955,8 @@ class PermissionManager(tk.Tk):
 
         self.tree.delete(*self.tree.get_children())
         self.paths.clear()
+        self.places.clear()
+        self.statuses = None
         self.checked.clear()
         self.manual_root = None
 
@@ -965,11 +975,44 @@ class PermissionManager(tk.Tk):
         )
         self.populate_folder(root)
 
-    def insert_path(self, parent, path, label, index="end", **options):
+    def insert_path(self, parent, path, label, index="end", linked=False,
+                    **options):
         item = self.tree.insert(parent, index, text=label, **options)
         self.paths[item] = path
+        self.places[item] = (
+            self.is_folder(path),
+            real_place(path) if linked else None,
+            options.get("tags", ())
+        )
         self.show_checkbox(item)
+        self.show_status(item)
         return item
+
+    def show_status(self, item):
+        """Color an item by what the saved rules allow."""
+
+        is_folder, real, tags = self.places[item]
+        action, words = self.statuses.find(
+            self.paths[item], is_folder, real
+        ) if self.statuses else (None, "")
+
+        # With several tags, Tk decides which color wins.
+        self.tree.item(item, tags=(action,) if action else tags)
+        self.tree.set(item, "status", words)
+
+    def refresh_statuses(self):
+        self.statuses = None
+
+        if self.settings_path is not None:
+            sources = self.load_sources(self.data)[0]
+            self.statuses = Statuses(
+                sources, Path.home(),
+                None if self.global_mode else self.project, user_folder(),
+                lambda path: self.is_additional(path, sources)
+            )
+
+        for item in self.paths:
+            self.show_status(item)
 
     def show_checkbox(self, item):
         self.tree.item(item, image=self.check_images[item in self.checked])
@@ -1113,6 +1156,7 @@ class PermissionManager(tk.Tk):
             return
 
         del self.manual[self.paths.pop(item)]
+        del self.places[item]
         self.checked.discard(item)
         self.tree.delete(item)
 
@@ -1225,7 +1269,7 @@ class PermissionManager(tk.Tk):
                 if linked:
                     label += "  [Link]"
 
-                item = self.insert_path(parent, path, label)
+                item = self.insert_path(parent, path, label, linked=linked)
 
                 if is_folder and not linked:
                     self.tree.insert(item, "end", text="Loading...")
@@ -1281,6 +1325,7 @@ class PermissionManager(tk.Tk):
         self.refresh_overview()
         self.update_records_notice()
         self.update_usage()
+        self.refresh_statuses()
         self.update_folder_summary()
         self.update_preview()
 

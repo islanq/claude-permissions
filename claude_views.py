@@ -158,7 +158,7 @@ class FolderSummary(ttk.Frame):
         # Wrap long paths to the space available.
         def wrap(event):
             for label in (title, inside):
-                label.configure(wraplength=event.width)
+                label.configure(wraplength=event.width - 8)
 
             for label in (self.read_label, self.edit_label):
                 label.configure(wraplength=event.width - 80)
@@ -199,7 +199,8 @@ class FolderSummary(ttk.Frame):
 
             described = describe_rule(match.rule, match.base, home)
             text.set(
-                f"{ACCESS[match.action]} by the rule for {described.path} "
+                f"{ACCESS[match.action]} by the rule for "
+                f"{shorten(described.path, 40)} "
                 f"({match.label} settings)"
             )
             label.configure(style=f"{match.action.title()}.TLabel")

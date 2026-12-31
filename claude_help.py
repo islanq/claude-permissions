@@ -147,7 +147,7 @@ With a project open, your user folder and drives are at the bottom of the list, 
 The large text at the top right names the open project and whose settings you are changing. Choose another scope next to "Settings scope".
 
 # See what applies now
-Select a row to see its permissions. The Current permissions tab lists every rule in the open settings file. You can search it, sort it and remove rules there.
+The colors in the list show it at a glance. Select a row to see which rule decides. The Current permissions tab lists every rule in the open settings file. You can search it, sort it and remove rules there.
 
 # Include subfolders and future files
 When checked, a rule covers everything in the folder at every depth, including files added later. When unchecked, each file directly inside the folder gets its own rule, and files added later are not covered.
@@ -176,6 +176,23 @@ Same as project: Claude can use a folder outside the project as if it were part 
 No change: keeps the rules as they are.
 Default: removes this file's own rule for exactly this item.
 Allow, Ask first, Block: adds a rule.
+"""),
+
+    Topic("Colors in the file tree", """
+The tree shows what your saved rules do, before you click anything. It combines global, shared and personal settings.
+Red: blocked. Amber: asks first. Green: allowed. Without a color, no rule covers the whole item, so the permission mode decides. [[rules]] [[modes]]
+
+# The words beside a name
+Edits blocked: Claude may still read it.
+Read allowed: only reading is allowed by a rule.
+Allowed, mixed: something inside has a stronger rule.
+Rules inside: no rule for the whole folder, but some for parts of it.
+Project only: allowed, but a general setting blocks it unless Claude works in that folder. [[block-reads]] [[block-writes]]
+
+# Good to know
+If reading and editing differ, the color shows the stronger rule.
+Rules for names that could be anywhere, such as every .env file, color those files but not the folders around them.
+The colors show saved settings. Changes you are still choosing are not included.
 """),
 
     Topic("Which settings file wins", """
