@@ -62,7 +62,7 @@ def rule_text(action, described, label):
     )
 
 
-def make_modal(window):
+def make_modal(window, size=None):
     """Show a new window over its parent, and block the other windows.
 
     Linux refuses to do this for a window that is not on screen yet.
@@ -74,7 +74,7 @@ def make_modal(window):
             window.grab_set()
 
     window.bind("<Visibility>", grab)
-    open_centered(window)
+    open_centered(window, size)
 
 
 def shorten(path, limit=44):
@@ -1091,7 +1091,6 @@ class ReviewDialog(tk.Toplevel):
         self.intro = tk.StringVar(value=intro)
 
         self.title("Review permission changes")
-        self.geometry("920x720")
         self.minsize(900, 680)
         self.transient(parent)
 
@@ -1108,7 +1107,7 @@ class ReviewDialog(tk.Toplevel):
         self.bind("<Control-s>", lambda event: self.save())
 
         self.refresh()
-        make_modal(self)
+        make_modal(self, (920, 720))
         self.focus_set()
 
     def create_header(self, path):

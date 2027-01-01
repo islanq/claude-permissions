@@ -109,7 +109,6 @@ class CommandsDialog(tk.Toplevel):
         self.count = tk.StringVar(self)
 
         self.title("Commands")
-        self.geometry("780x600")
         self.minsize(700, 520)
         self.transient(parent)
 
@@ -133,7 +132,7 @@ class CommandsDialog(tk.Toplevel):
         self.bind("<Escape>", lambda event: self.destroy())
         self.show_entries()
         self.update_form()
-        make_modal(self)
+        make_modal(self, (780, 600))
         self.entry.focus_set()
 
     def create_form(self, body):

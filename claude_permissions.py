@@ -2376,7 +2376,6 @@ class PermissionManager(tk.Tk):
 
         window = tk.Toplevel(self)
         window.title("Current Claude settings")
-        window.geometry("750x600")
 
         text = ScrolledText(
             window,
@@ -2391,4 +2390,4 @@ class PermissionManager(tk.Tk):
         )
         text.configure(state="disabled")
         claude_theme.style_widgets(window, self.palette)
-        claude_theme.open_centered(window)
+        claude_theme.open_centered(window, (750, 600))

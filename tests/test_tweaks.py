@@ -69,9 +69,13 @@ class Windows(AppTestCase):
 
             with self.subTest(name):
                 self.assertTrue(window.winfo_viewable())
+                # In the middle, unless the screen is too small for that.
+                middle = app.winfo_rootx() + (
+                    app.winfo_width() - window.winfo_width()
+                ) / 2
+                last = app.winfo_screenwidth() - window.winfo_width()
                 self.assertAlmostEqual(
-                    window.winfo_x() + window.winfo_width() / 2,
-                    app.winfo_x() + app.winfo_width() / 2, delta=12
+                    window.winfo_x(), max(0, min(middle, last)), delta=12
                 )
                 self.assertGreater(window.winfo_y(), 0)
 

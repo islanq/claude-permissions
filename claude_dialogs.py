@@ -137,7 +137,6 @@ class HelpWindow(tk.Toplevel):
         super().__init__(parent)
 
         self.title("Help")
-        self.geometry("960x680")
         self.minsize(880, 420)
         self.transient(parent)
 
@@ -148,7 +147,7 @@ class HelpWindow(tk.Toplevel):
             self.view.show(title)
 
         self.bind("<Escape>", self.close)
-        claude_theme.open_centered(self)
+        claude_theme.open_centered(self, (960, 680))
 
     def close(self, event=None):
         self.destroy()
@@ -759,7 +758,6 @@ class LinksDialog(tk.Toplevel):
         self.explanation = tk.StringVar(self)
 
         self.title("Links that lead elsewhere")
-        self.geometry("860x480")
         self.minsize(720, 420)
         self.transient(parent)
 
@@ -825,7 +823,7 @@ class LinksDialog(tk.Toplevel):
         self.explain()
 
         self.bind("<Escape>", lambda event: self.destroy())
-        make_modal(self)
+        make_modal(self, (860, 480))
         self.table.focus_set()
         self.table.focus("0")
 

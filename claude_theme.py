@@ -270,10 +270,11 @@ def centered(size, parent, screen):
     )
 
 
-def open_centered(window):
+def open_centered(window, size=None):
     """Show a new window over the one that opened it.
 
-    Otherwise the system puts it in a corner of the screen.
+    Otherwise the system puts it in a corner of the screen. Without a size,
+    as (width, height), the window is as large as its contents need.
     """
 
     parent = window.master.winfo_toplevel()
@@ -282,15 +283,12 @@ def open_centered(window):
     window.withdraw()
     window.update_idletasks()
 
-    # A size that was asked for only applies once the window is visible.
-    asked = window.geometry().split("+")[0].split("x")
-    size = [
-        max(int(length), least) if int(length) > 1 else needed
-        for length, least, needed in zip(
-            asked, window.minsize(),
-            (window.winfo_reqwidth(), window.winfo_reqheight())
-        )
-    ]
+    # Linux does not report a size set earlier until the window is visible,
+    # so this needs to know it.
+    if size:
+        window.geometry("{}x{}".format(*size))
+    else:
+        size = window.winfo_reqwidth(), window.winfo_reqheight()
 
     # All screens together, because the app may be on any of them.
     screen = (
