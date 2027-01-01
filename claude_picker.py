@@ -26,7 +26,6 @@ class PathPicker(tk.Toplevel):
         self.message = tk.StringVar()
 
         self.title("Choose files and folders")
-        self.geometry("620x560")
         self.minsize(460, 360)
         self.transient(parent)
 
@@ -86,7 +85,7 @@ class PathPicker(tk.Toplevel):
         self.tree.selection_set(first)
 
         self.update_button()
-        make_modal(self)
+        make_modal(self, (620, 560))
         self.tree.focus_set()
 
     def insert(self, parent, path, name, folder):
