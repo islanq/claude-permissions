@@ -268,7 +268,11 @@ class Launcher(AppTestCase):
 
         app = loop.call_args.args[0]
         self.addCleanup(app.destroy)
-        self.assertEqual(app.tabs.index("end"), 4)
+        self.assertEqual(
+            [app.tabs.tab(tab, "text").strip() for tab in app.tabs.tabs()],
+            ["File explorer", "Current permissions", "Permission map",
+             "Waterfall", "File types", "Help"]
+        )
 
 
 if __name__ == "__main__":

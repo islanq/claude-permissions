@@ -224,33 +224,6 @@ class SystemPermissionManager(PermissionManager):
             for drive in self.available_drives()
         ]
 
-    def expand_folder(self, event):
-        item = self.tree.focus()
-
-        if item not in self.paths:
-            return
-
-        children = self.tree.get_children(item)
-
-        if len(children) != 1:
-            return
-
-        if children[0] in self.paths:
-            return
-
-        self.tree.delete(children[0])
-
-        try:
-            self.populate_folder(item)
-
-            if not self.tree.get_children(item):
-                self.status.set(
-                    f"Empty or inaccessible: {self.paths[item]}"
-                )
-
-        except (PermissionError, OSError) as error:
-            self.status.set(f"Cannot open folder: {error}")
-
     def location_for(self, path):
         """Return an absolute rule path for places outside a project."""
 
