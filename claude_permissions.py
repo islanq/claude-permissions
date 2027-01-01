@@ -81,6 +81,7 @@ from claude_views import (
     rule_text,
     shorten
 )
+from claude_waterfall import Branch, PermissionsWaterfall
 
 
 # Backups kept for each settings file.
@@ -255,9 +256,12 @@ class PermissionManager(tk.Tk):
         self.status_sources = []
         self.status_problems = []
         self.permission_map = None
+        self.waterfall = None
         self.map_location = ""
         self.map_focus = ""
-        self.map_places_item = ""
+        self.browsed_places_item = ""
+        self.waterfall_root = ""
+        self.waterfall_focus = ""
         self.project_item = ""
 
         # Tree rows whose checkbox is on.
@@ -526,13 +530,16 @@ class PermissionManager(tk.Tk):
         self.editor = ttk.Frame(self.tabs, padding=10)
         self.overview = ttk.Frame(self.tabs, padding=10)
         self.map_tab = ttk.Frame(self.tabs, padding=10)
+        self.waterfall_tab = ttk.Frame(self.tabs, padding=10)
         self.help_tab = ttk.Frame(self.tabs, padding=10)
 
         self.tabs.add(self.editor, text="  File explorer  ")
         self.tabs.add(self.overview, text="  Current permissions  ")
         self.tabs.add(self.map_tab, text="  Permission map  ")
+        self.tabs.add(self.waterfall_tab, text="  Waterfall  ")
         self.tabs.add(self.help_tab, text="  Help  ")
         self.tabs.bind("<<NotebookTabChanged>>", self.open_permission_map, add="+")
+        self.tabs.bind("<<NotebookTabChanged>>", self.open_waterfall_tab, add="+")
 
         self.create_editor()
         self.create_overview()
@@ -997,7 +1004,9 @@ class PermissionManager(tk.Tk):
         self.statuses = None
         self.map_location = ""
         self.map_focus = ""
-        self.map_places_item = ""
+        self.browsed_places_item = ""
+        self.waterfall_root = ""
+        self.waterfall_focus = ""
         self.project_item = ""
         self.checked.clear()
         self.manual_root = None
@@ -1066,6 +1075,7 @@ class PermissionManager(tk.Tk):
             self.show_status(item)
 
         self.refresh_permission_map()
+        self.refresh_waterfall()
 
     def show_checkbox(self, item):
         self.tree.item(item, image=self.check_images[item in self.checked])
@@ -1356,6 +1366,7 @@ class PermissionManager(tk.Tk):
             self.status.set(f"Empty folder: {self.paths[item]}")
 
         self.refresh_permission_map()
+        self.refresh_waterfall()
         return True
 
     def map_folder_for(self, item):
@@ -1377,7 +1388,8 @@ class PermissionManager(tk.Tk):
                 self.map_tab, self.open_map_folder, self.focus_map_item,
                 self.explain_map_item, self.choose_map_folder,
                 self.open_map_path, self.open_map_parent,
-                lambda item, rules: self.show_related_rules(self.paths[item], rules)
+                lambda item, rules: self.show_related_rules(self.paths[item], rules),
+                self.trace_in_waterfall
             )
             self.permission_map.pack(fill="both", expand=True)
             claude_theme.style_widgets(self.permission_map, self.palette)
@@ -1397,38 +1409,43 @@ class PermissionManager(tk.Tk):
             self.refresh_permission_map()
 
     def choose_map_folder(self):
+        path = self.choose_visualization_folder(
+            self.map_location, "Choose a folder to map"
+        )
+        if path is not None:
+            self.open_map_path(path)
+
+    def choose_visualization_folder(self, item, title):
+        initial = self.paths.get(item, self.project or Path.home())
         folder = filedialog.askdirectory(
-            parent=self, title="Choose a folder to map",
-            initialdir=str(self.paths.get(
-                self.map_location, self.project or Path.home()
-            )),
-            mustexist=True
+            parent=self, title=title, initialdir=str(initial), mustexist=True
         )
         if folder:
             try:
-                path = Path(folder).resolve()
+                return Path(folder).resolve()
             except (OSError, RuntimeError) as error:
                 messagebox.showerror("Cannot open folder", str(error), parent=self)
-                return
-            self.open_map_path(path)
+        return None
 
     def open_map_path(self, path):
-        """Show one folder, reusing its Explorer row when it exists."""
+        self.open_map_folder(self.browsed_folder_item(path))
+
+    def browsed_folder_item(self, path):
+        """Reuse an Explorer row for a folder chosen from a visualization."""
 
         for item, current in self.paths.items():
             if current == path and self.map_folder_for(item) == item:
-                self.open_map_folder(item)
-                return
+                return item
 
-        if not self.map_places_item:
-            self.map_places_item = self.tree.insert(
-                "", "end", text="Folders opened in Permission map", open=True
+        if not self.browsed_places_item:
+            self.browsed_places_item = self.tree.insert(
+                "", "end", text="Browsed folders", open=True
             )
         item = self.insert_path(
-            self.map_places_item, path, str(path), folder=True, tags=("drive",)
+            self.browsed_places_item, path, str(path), folder=True, tags=("drive",)
         )
         self.tree.insert(item, "end", text="Loading...")
-        self.open_map_folder(item)
+        return item
 
     def open_map_parent(self):
         item = self.map_location
@@ -1473,6 +1490,71 @@ class PermissionManager(tk.Tk):
             self.tree.focus(item)
             self.tree.selection_set(item)
             self.tree.focus_set()
+
+    def trace_in_waterfall(self, item):
+        if item in self.paths:
+            self.set_waterfall_focus(item)
+            self.tabs.select(self.waterfall_tab)
+            self.open_waterfall_tab()
+
+    def set_waterfall_focus(self, item):
+        self.waterfall_focus = item
+        self.waterfall_root = item
+        parent = self.tree.parent(item)
+        while parent in self.paths:
+            self.waterfall_root = parent
+            parent = self.tree.parent(parent)
+
+    def open_waterfall_tab(self, event=None):
+        if self.tabs.select() != str(self.waterfall_tab):
+            return
+        if self.waterfall is None:
+            self.waterfall = PermissionsWaterfall(
+                self.waterfall_tab, self.choose_waterfall_folder,
+                self.load_tree_folder, self.focus_map_item
+            )
+            self.waterfall.pack(fill="both", expand=True)
+            claude_theme.style_widgets(self.waterfall, self.palette)
+        if not self.waterfall_root:
+            item = (self.map_location or self.map_folder_for(self.tree.focus())
+                    or self.project_item)
+            if item:
+                self.set_waterfall_focus(item)
+        self.refresh_waterfall()
+
+    def choose_waterfall_folder(self):
+        path = self.choose_visualization_folder(
+            self.waterfall.selected, "Choose a folder to trace"
+        )
+        if path is not None:
+            item = self.browsed_folder_item(path)
+            self.set_waterfall_focus(item)
+            if not self.load_tree_folder(item):
+                self.refresh_waterfall()
+
+    def refresh_waterfall(self):
+        if self.waterfall is None or self.tabs.select() != str(self.waterfall_tab):
+            return
+
+        root = self.waterfall_root
+        pending = [(root, "")] if root in self.places else []
+        branches = []
+        while pending:
+            item, parent = pending.pop()
+            place = self.places[item]
+            branches.append(Branch(
+                item, parent, self.paths[item], self.path_statuses[item],
+                place.folder, place.linked, place.target, self.folder_listings.get(item)
+            ))
+            if place.folder and not place.linked:
+                children = self.tree.get_children(item)
+                pending.extend(
+                    (child, item) for child in reversed(children) if child in self.places
+                )
+        self.waterfall.show(
+            branches, self.waterfall_focus, self.statuses, self.status_problems
+        )
+        self.waterfall_focus = ""
 
     def explain_map_item(self, item):
         path, place = self.paths[item], self.places[item]

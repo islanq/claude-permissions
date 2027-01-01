@@ -3,7 +3,8 @@
 from collections import namedtuple
 
 from claude_rules import (
-    BLOCK_READS, BLOCK_WRITES, RULE_TYPES, _covers, _fold, _parse, _segments
+    BLOCK_READS, BLOCK_WRITES, RULE_TYPES, Match, _covers, _fold, _parse,
+    _segments
 )
 
 
@@ -22,7 +23,7 @@ ONE_TOOL = {
 }
 
 PathStatus = namedtuple(
-    "PathStatus", "access mixed limited link_tools settings_tools"
+    "PathStatus", "access mixed limited link_tools settings_tools deciding"
 )
 
 
@@ -59,13 +60,13 @@ class Statuses:
         self.own_folder = own_folder
         self.is_additional = is_additional
 
-        self.rules = [
-            (action, *parsed)
+        self.rules = {
+            Match(source.label, action, rule, source.base): parsed
             for action in RULE_TYPES
             for source in sources
             for rule in source.permissions.get(action, [])
             if (parsed := _parse(rule, source.base, home, project))
-        ]
+        }
 
         # What general settings block outside the project.
         self.closed = {
@@ -87,47 +88,70 @@ class Statuses:
     def decisions(self, path, is_folder, real=None):
         """Return each tool's decision and any link or settings override."""
 
-        access, mixed = self.access(path, is_folder)
+        deciding, mixed = self.matches(path, is_folder)
+        access = self.actions(deciding)
         link_tools = set()
 
         if real is not None:
-            other, _ = self.access(real, is_folder)
+            target, _ = self.matches(real, is_folder)
+            other = self.actions(target)
             for tool in access:
                 if STRENGTH.index(other[tool]) < STRENGTH.index(access[tool]):
                     link_tools.add(tool)
                     access[tool] = other[tool]
+                    deciding[tool] = target[tool]
 
         before = access.copy()
         limited = self.limit(path, access)
         settings_tools = {tool for tool in access if access[tool] != before[tool]}
-        return PathStatus(access, mixed, limited, link_tools, settings_tools)
+        for tool in settings_tools:
+            deciding[tool] = None
+        return PathStatus(access, mixed, limited, link_tools, settings_tools,
+                          deciding)
 
     def access(self, path, is_folder):
         """Return what decides on each tool, and whether parts differ."""
 
+        deciding, mixed = self.matches(path, is_folder)
+        return self.actions(deciding), mixed
+
+    @staticmethod
+    def actions(deciding):
+        return {tool: match.action if match else None
+                for tool, match in deciding.items()}
+
+    def matches(self, path, is_folder):
         segments = _fold(_segments(path))
         target = segments + ["*"] if is_folder else segments
-        access = {"Read": None, "Edit": None}
+        deciding = {"Read": None, "Edit": None}
         inside = []
 
-        for action, tool, pattern in self.rules:
+        for match, (tool, pattern) in self.rules.items():
             # A blocked read blocks editing too.
-            tools = ("Read", "Edit") if (tool, action) == ("Read", "deny") \
+            tools = ("Read", "Edit") if (tool, match.action) == ("Read", "deny") \
                 else (tool,)
 
             if _covers(pattern, target):
                 for name in tools:
-                    access[name] = access[name] or action
+                    deciding[name] = deciding[name] or match
             elif is_folder and _name_in(pattern, segments):
-                inside += [(name, action) for name in tools]
+                inside += [(name, match.action) for name in tools]
 
         # Only a stronger rule makes an exception. Any rule beats none.
         order = (*RULE_TYPES, None)
+        access = self.actions(deciding)
         mixed = any(
             order.index(action) < order.index(access[tool])
             for tool, action in inside
         )
-        return access, mixed
+        return deciding, mixed
+
+    def covers_rule(self, match, path, is_folder):
+        """Check one saved rule against a whole folder or an individual file."""
+
+        _, pattern = self.rules[match]
+        segments = _fold(_segments(path))
+        return _covers(pattern, segments + ["*"] if is_folder else segments)
 
     def limit(self, path, access):
         """Apply general settings that block places outside the project.

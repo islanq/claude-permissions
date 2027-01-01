@@ -199,12 +199,13 @@ class PermissionMap(ttk.Frame):
     """Keep the map, its keyboard-accessible list and explanation in sync."""
 
     def __init__(self, parent, on_open, on_explorer, on_inspect, on_choose,
-                 on_path, on_parent, on_rules):
+                 on_path, on_parent, on_rules, on_waterfall):
         super().__init__(parent)
         self.on_open = on_open
         self.on_explorer = on_explorer
         self.on_inspect = on_inspect
         self.on_rules = on_rules
+        self.on_waterfall = on_waterfall
         self.on_path = on_path
         self.folder = ""
         self.path = None
@@ -363,6 +364,11 @@ class PermissionMap(ttk.Frame):
         self.open = ttk.Button(actions, text="Open folder",
                                command=self.open_selected)
         self.open.pack(fill="x", pady=(5, 0))
+        self.trace = ttk.Button(
+            actions, text="Trace in Waterfall",
+            command=lambda: self.on_waterfall(self.selected or self.folder)
+        )
+        self.trace.pack(fill="x", pady=(5, 0))
         self.explorer = ttk.Button(actions, text="Show in File explorer",
                                    command=self.open_explorer)
         self.explorer.pack(fill="x", pady=(5, 0))
@@ -557,6 +563,7 @@ class PermissionMap(ttk.Frame):
             self.details.insert("end", line + "\n", tag)
         self.details.configure(state="disabled")
         self.open.state(["!disabled" if row and row.kind == "folder" else "disabled"])
+        self.trace.state(["!disabled" if item else "disabled"])
         self.explorer.state(["!disabled" if item else "disabled"])
         self.rules.state(["!disabled" if self.related else "disabled"])
 

@@ -271,7 +271,7 @@ class Launcher(AppTestCase):
         self.assertEqual(
             [app.tabs.tab(tab, "text").strip() for tab in app.tabs.tabs()],
             ["File explorer", "Current permissions", "Permission map",
-             "File types", "Help"]
+             "Waterfall", "File types", "Help"]
         )
 
 
