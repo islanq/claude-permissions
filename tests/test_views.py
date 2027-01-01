@@ -161,7 +161,7 @@ class RulesOverview(AppTestCase):
 
     def test_flat_list(self):
         app = self.open_rules()
-        app.rules.grouped.set(False)
+        app.rules.group_by.set("Nothing")
         app.rules.refresh()
 
         self.assertEqual(app.rules.visible_groups(), [])
@@ -169,7 +169,7 @@ class RulesOverview(AppTestCase):
 
     def test_heading_sorts_and_reverses(self):
         app = self.open_rules()
-        app.rules.grouped.set(False)
+        app.rules.group_by.set("Nothing")
 
         app.rules.sort_by("access")
         self.assertEqual(

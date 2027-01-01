@@ -170,6 +170,8 @@ The large text at the top right names the open project and whose settings you ar
 # See what applies now
 The colors in the list show it at a glance. Select a row to see which rule decides. The Current permissions tab lists every rule in the open settings file. You can search it, sort it and remove rules there.
 
+Group by puts the rules in groups by drive, permission or access. The lists next to it show only some rules. Show links and junctions lists links below the rule that covers them, and says whether the real place is covered too. Double-click the line between two column headings to fit the column to its text.
+
 # Include subfolders and future files
 When checked, a rule covers everything in the folder at every depth, including files added later. When unchecked, each file directly inside the folder gets its own rule, and files added later are not covered.
 
@@ -327,7 +329,7 @@ A folder that ends in /* covers its subfolders too, just like /**. [[paths]]
 "Read" or "Edit" alone covers all files. [[syntax]]
 
 # Commands
-Bash(npm test) covers exactly that command. Bash(git push *) covers it with anything after it. [[wildcards]]
+Permissions > Commands... lists the rules for commands and adds new ones. Bash(npm test) covers exactly that command. Bash(git push *) covers it with anything after it. [[wildcards]]
 """),
 
     Topic("Settings files", """

@@ -17,6 +17,7 @@ from claude_rules import (
     MODE, RECORDS, absolute_location, additional_directories, apply_changes,
     change_setting, directory_key, general_settings
 )
+from claude_links import result_text
 from claude_running import NEEDS_RESTART, is_desktop
 from claude_settings import DIRECTORY_DOCS, MODE_DOCS, MODES, OPTIONS
 from claude_theme import UI_FONT, ScrolledText, primary_button
@@ -136,7 +137,6 @@ class HelpWindow(tk.Toplevel):
         super().__init__(parent)
 
         self.title("Help")
-        self.geometry("960x680")
         self.minsize(880, 420)
         self.transient(parent)
 
@@ -147,6 +147,7 @@ class HelpWindow(tk.Toplevel):
             self.view.show(title)
 
         self.bind("<Escape>", self.close)
+        claude_theme.open_centered(self, (960, 680))
 
     def close(self, event=None):
         self.destroy()
@@ -757,7 +758,6 @@ class LinksDialog(tk.Toplevel):
         self.explanation = tk.StringVar(self)
 
         self.title("Links that lead elsewhere")
-        self.geometry("860x480")
         self.minsize(720, 420)
         self.transient(parent)
 
@@ -815,8 +815,7 @@ class LinksDialog(tk.Toplevel):
             self.table.insert("", "end", iid=str(index), values=(
                 shorten(str(item.link), 52),
                 shorten(str(item.target), 52) if item.target else "Unknown",
-                "Still open" if item.serious
-                else "May still ask" if item.fix else "Stays blocked"
+                result_text(item)
             ))
 
         self.table.bind("<<TreeviewSelect>>", self.explain)
@@ -824,7 +823,7 @@ class LinksDialog(tk.Toplevel):
         self.explain()
 
         self.bind("<Escape>", lambda event: self.destroy())
-        make_modal(self)
+        make_modal(self, (860, 480))
         self.table.focus_set()
         self.table.focus("0")
 

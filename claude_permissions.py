@@ -16,6 +16,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import claude_theme
 
+from claude_commands import CommandsDialog
 from claude_dialogs import (
     GeneralSettingsDialog, HelpView, HelpWindow, LinksDialog, RecipesDialog,
     RestartDialog, short_time
@@ -75,8 +76,10 @@ from claude_views import (
     ReviewDialog,
     RuleRow,
     RulesView,
+    count_of,
+    fit_clicked_column,
     rule_text,
-    shorten,
+    shorten
 )
 
 
@@ -239,6 +242,7 @@ class PermissionManager(tk.Tk):
         self.window_icons = claude_theme.set_window_icon(self)
 
         self.project = None
+        self.rule_links = None      # The check for links shown below rules.
         self.settings_path = None
         self.original_bytes = None
         self.data = {}
@@ -380,6 +384,10 @@ class PermissionManager(tk.Tk):
             command=self.open_recipes
         )
         permissions.add_command(
+            label="Commands...",
+            command=self.open_commands
+        )
+        permissions.add_command(
             label="Apply recommended Claude access...",
             command=self.apply_recommended_access
         )
@@ -453,6 +461,9 @@ class PermissionManager(tk.Tk):
 
         # Also reaches the dialogs, which block the menus while open.
         self.bind_all("<F1>", lambda event: self.open_help())
+
+        # In every list of the app.
+        self.bind_class("Treeview", "<Double-1>", fit_clicked_column, add="+")
 
         self.bind("<Control-o>", lambda event: self.open_project())
         self.bind("<Control-f>", lambda event: self.search_rules())
@@ -927,6 +938,12 @@ class PermissionManager(tk.Tk):
 
         ttk.Button(
             buttons,
+            text="Commands...",
+            command=self.open_commands
+        ).pack(side="left", padx=(0, 5))
+
+        ttk.Button(
+            buttons,
             text="Remove selected rules",
             command=self.remove_rules
         ).pack(side="left")
@@ -951,7 +968,9 @@ class PermissionManager(tk.Tk):
             command=self.export_permissions
         ).pack(side="right", padx=5)
 
-        self.rules = RulesView(self.overview, self.group_title)
+        self.rules = RulesView(
+            self.overview, self.group_title, self.show_rule_links
+        )
         self.rules.pack(fill="both", expand=True)
 
     def open_project(self):
@@ -1747,7 +1766,69 @@ class PermissionManager(tk.Tk):
             intro=" ".join((recipe.text, recipe.care)).strip()
         )
 
+    def open_commands(self):
+        """List the command rules, and add more."""
+
+        if self.settings_path is None:
+            messagebox.showinfo("No settings", "Open a project first.")
+            return None
+
+        dialog = CommandsDialog(
+            self, self.active_label(), self.settings_path,
+            self.data.get("permissions", {}),
+            on_review=lambda changes: self.confirm_save(
+                apply_changes(self.data, changes)
+            )
+        )
+        claude_theme.style_widgets(dialog, self.palette)
+        return dialog
+
     # Links and junctions
+
+    def show_rule_links(self):
+        """List links below the rules that cover them, if the user wants."""
+
+        if self.rule_links:
+            self.rule_links.stop()
+            self.rule_links = None
+
+        view = self.rules
+        view.link_count.set("")
+
+        if not view.links_shown.get() or self.settings_path is None:
+            view.set_links({})
+            return
+
+        label = self.active_label()
+        self.rule_links = check = self.start_link_check(self.data, {
+            (label, row.action, row.rule) for row in view.all_rows
+        })
+        view.link_count.set("Looking for links...")
+        check.start()
+
+        def wait():
+            if check is not self.rule_links:
+                return
+
+            if check.is_alive():
+                self.after(50, wait)
+                return
+
+            links = {}
+
+            for item in check.links:
+                links.setdefault((item.action, item.rule), []).append(
+                    (item.link, item.target, item.result, item.serious)
+                )
+
+            number = len({item.link for item in check.links})
+            view.link_count.set(
+                (count_of(number, "link") if number else "No links found")
+                + ("" if check.complete else ", but there may be more")
+            )
+            view.set_links(links)
+
+        self.after(50, wait)
 
     def start_link_check(self, data, only=None):
         return LinkCheck(
@@ -2077,6 +2158,7 @@ class PermissionManager(tk.Tk):
     def refresh_overview(self):
         if self.settings_path is None:
             self.rules.set_rows([])
+            self.show_rule_links()
             self.unused_button.state(["disabled"])
             self.summary.set("No valid settings loaded.")
             return
@@ -2116,6 +2198,7 @@ class PermissionManager(tk.Tk):
         ]
 
         self.rules.set_rows(rows)
+        self.show_rule_links()
         self.unused_button.state(["!disabled" if notes else "disabled"])
 
         counts = [
@@ -2506,7 +2589,6 @@ class PermissionManager(tk.Tk):
 
         window = tk.Toplevel(self)
         window.title("Current Claude settings")
-        window.geometry("750x600")
 
         text = ScrolledText(
             window,
@@ -2521,3 +2603,4 @@ class PermissionManager(tk.Tk):
         )
         text.configure(state="disabled")
         claude_theme.style_widgets(window, self.palette)
+        claude_theme.open_centered(window, (750, 600))
