@@ -1,5 +1,7 @@
 """Sums up the permissions of an item in a word and a color."""
 
+from collections import namedtuple
+
 from claude_rules import (
     BLOCK_READS, BLOCK_WRITES, RULE_TYPES, _covers, _fold, _parse, _segments
 )
@@ -18,6 +20,10 @@ WORDS = {
 ONE_TOOL = {
     "deny": "blocked", "ask": "ask first", "allow": "allowed"
 }
+
+PathStatus = namedtuple(
+    "PathStatus", "access mixed limited link_tools settings_tools"
+)
 
 
 def _is_inside(path, folder):
@@ -75,17 +81,26 @@ class Statuses:
         real is the place that a link leads to.
         """
 
+        result = self.decisions(path, is_folder, real)
+        return self.describe(result.access, result.mixed, result.limited)
+
+    def decisions(self, path, is_folder, real=None):
+        """Return each tool's decision and any link or settings override."""
+
         access, mixed = self.access(path, is_folder)
+        link_tools = set()
 
         if real is not None:
             other, _ = self.access(real, is_folder)
-            access = {
-                tool: min(access[tool], other[tool], key=STRENGTH.index)
-                for tool in access
-            }
+            for tool in access:
+                if STRENGTH.index(other[tool]) < STRENGTH.index(access[tool]):
+                    link_tools.add(tool)
+                    access[tool] = other[tool]
 
+        before = access.copy()
         limited = self.limit(path, access)
-        return self.describe(access, mixed, limited)
+        settings_tools = {tool for tool in access if access[tool] != before[tool]}
+        return PathStatus(access, mixed, limited, link_tools, settings_tools)
 
     def access(self, path, is_folder):
         """Return what decides on each tool, and whether parts differ."""
