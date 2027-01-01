@@ -48,10 +48,11 @@ New to permissions? Each short video tells one small story, then shows it in the
 
 ## What else it does
 
-- **Current permissions** lists every rule with its real path. Search it, sort it, and find rules that have no effect.
+- **Current permissions** lists every rule with its real path. Search, sort, group and filter it, find rules that have no effect, and show the links and junctions in places that your rules cover.
 - **File types** covers groups such as photos, documents or files with passwords.
 - With a project open, your user folder and drives are listed below its files, so you can set permissions inside and outside the project together.
 - **Choose files...** and **Add path...** set permissions for single files, several files and folders at once, or a drive that is not connected.
+- **Permissions > Commands...** lists the PowerShell and Bash commands that Claude may run, must ask about or cannot run, and adds more.
 - **Permissions > Common patterns...** has ready-made rules, for example to let agents ask you for access, or to let Claude work freely in each project folder.
 - Before saving, the app looks for links and junctions that lead around your rules, and offers to cover the real place too. **Permissions > Check links and junctions...** does this for all saved rules.
 - The file tree shows what the saved rules do to each item, in color and in words: red for blocked, amber for asks first, green for allowed.
@@ -150,7 +151,7 @@ The tests open real windows for a moment. They use temporary folders and never t
 | `claude_rules.py` | The rule logic, without any interface |
 | `claude_settings.py` | The words used on every screen, and the general settings |
 | `claude_permissions.py`, `claude_drives.py`, `claude_filetypes.py` | The main window: basics, then drives and scopes, then file types |
-| `claude_views.py`, `claude_dialogs.py` | Lists, the review window and other dialogs |
+| `claude_views.py`, `claude_dialogs.py`, `claude_commands.py` | Lists, the review window and other dialogs |
 | `claude_theme.py`, `claude_icons.py` | Colors for light and dark, and the icons, which are drawn in code |
 | `claude_menus.py` | The menu bar |
 | `claude_help.py`, `claude_diagrams.py` | Help texts with their sources, and the diagrams in them |

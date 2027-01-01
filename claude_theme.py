@@ -62,6 +62,9 @@ LIGHT = {
     "deny": "#B42318",
     "ask": "#8A5700",
     "allow": "#087443",
+    "caution": "#F2C14E",
+    "caution_hover": "#FFD269",
+    "caution_text": "#1F1A00",
 }
 
 DARK = {
@@ -81,6 +84,9 @@ DARK = {
     "deny": "#FF8A80",
     "ask": "#F2C14E",
     "allow": "#6FD69B",
+    "caution": "#F2C14E",
+    "caution_hover": "#FFD269",
+    "caution_text": "#1F1A00",
 }
 
 # Text and tree tags, mapped to the palette colour each one uses.
@@ -210,6 +216,12 @@ def apply_theme(root, palette):
             f"{action.title()}.TLabel", foreground=palette[action]
         )
 
+    # Something to look at before going on.
+    style.configure(
+        "Caution.TLabel", font=(UI_FONT, 12, "bold"),
+        foreground=palette["ask"]
+    )
+
     # Whether Claude uses the settings, below the app's name.
     for name in ("deny", "ask", "allow", "muted"):
         style.configure(
@@ -240,6 +252,60 @@ def minimum_size(root):
             MINIMUM_SIZE, growth, screen, SCREEN_MARGIN
         )
     )
+
+
+def centered(size, parent, screen):
+    """Return (x, y) for a window over the middle of its parent.
+
+    parent and screen are (x, y, width, height). The window stays on screen.
+    """
+
+    return tuple(
+        max(start, min(
+            place + (length - own) // 2, start + available - own
+        ))
+        for own, place, length, start, available in zip(
+            size, parent[:2], parent[2:], screen[:2], screen[2:]
+        )
+    )
+
+
+def open_centered(window):
+    """Show a new window over the one that opened it.
+
+    Otherwise the system puts it in a corner of the screen.
+    """
+
+    parent = window.master.winfo_toplevel()
+
+    # Not visible until it is in place, so that it does not jump.
+    window.withdraw()
+    window.update_idletasks()
+
+    # A size that was asked for only applies once the window is visible.
+    asked = window.geometry().split("+")[0].split("x")
+    size = [
+        max(int(length), least) if int(length) > 1 else needed
+        for length, least, needed in zip(
+            asked, window.minsize(),
+            (window.winfo_reqwidth(), window.winfo_reqheight())
+        )
+    ]
+
+    # All screens together, because the app may be on any of them.
+    screen = (
+        window.winfo_vrootx(), window.winfo_vrooty(),
+        window.winfo_vrootwidth() or window.winfo_screenwidth(),
+        (window.winfo_vrootheight() or window.winfo_screenheight())
+        - SCREEN_MARGIN[1]
+    )
+    place = (
+        parent.winfo_rootx(), parent.winfo_rooty(),
+        parent.winfo_width(), parent.winfo_height()
+    ) if parent.winfo_viewable() else screen
+
+    window.geometry("+{}+{}".format(*centered(size, place, screen)))
+    window.deiconify()
 
 
 def keep_controls_visible(split, controls, padding):
@@ -295,14 +361,45 @@ def marker_images(root, palette):
     }
 
 
+class PrimaryButton(tk.Button):
+    """A colored button, which turns yellow when there is a caution."""
+
+    def __init__(self, parent, **options):
+        # Native ttk buttons ignore colors. style_widgets() sets them.
+        super().__init__(
+            parent, font=(UI_FONT, 10, "bold"), relief="flat", borderwidth=0,
+            highlightthickness=2, padx=18, pady=5, **options
+        )
+        self.palette = None
+        self.caution = False
+
+    def set_caution(self, caution):
+        self.caution = caution
+
+        if self.palette:
+            self.recolor(self.palette)
+
+    def recolor(self, palette):
+        self.palette = palette
+        back, hover, text = (
+            ("caution", "caution_hover", "caution_text") if self.caution
+            else ("selected", "primary_hover", "selected_text")
+        )
+        self.configure(
+            background=palette[back],
+            foreground=palette[text],
+            activebackground=palette[hover],
+            activeforeground=palette[text],
+            disabledforeground=palette["muted"],
+            highlightbackground=palette["window"],
+            highlightcolor=palette["text"]
+        )
+
+
 def primary_button(parent, **options):
     """The one button that carries out what a screen is for."""
 
-    # Native ttk buttons ignore colors. style_widgets() sets them.
-    return tk.Button(
-        parent, font=(UI_FONT, 10, "bold"), relief="flat", borderwidth=0,
-        highlightthickness=2, padx=18, pady=5, **options
-    )
+    return PrimaryButton(parent, **options)
 
 
 def _control_images(palette):
@@ -460,17 +557,6 @@ def style_widgets(widget, palette):
     elif isinstance(widget, (tk.Tk, tk.Toplevel)):
         widget.configure(background=palette["window"])
         _style_title_bar(widget, palette["dark"])
-
-    elif isinstance(widget, tk.Button):
-        widget.configure(
-            background=palette["selected"],
-            foreground=palette["selected_text"],
-            activebackground=palette["primary_hover"],
-            activeforeground=palette["selected_text"],
-            disabledforeground=palette["muted"],
-            highlightbackground=palette["window"],
-            highlightcolor=palette["text"]
-        )
 
     elif isinstance(widget, tk.Text):
         widget.configure(

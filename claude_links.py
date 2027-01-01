@@ -21,11 +21,26 @@ MAX_SECONDS = 3
 MAX_ENTRIES = 50_000
 MAX_FOUND = 100
 
+# How many links are kept for the list of rules.
+MAX_LINKS = 500
+
 # "serious" findings leave something open that a rule seems to block.
 # "fix" is (action, rule) for the real place, or None.
 Finding = namedtuple(
     "Finding", "label action rule link target text serious fix"
 )
+
+# A link in a place that a rule covers, whether or not it matters.
+Link = namedtuple("Link", "label action rule link target result serious")
+
+# What a finding means for the link, in a few words.
+COVERED = "Covered too"
+
+
+def result_text(finding):
+    return ("Still open" if finding.serious
+            else "May still ask" if finding.fix else "Stays blocked")
+
 
 # A rule for files. "start" has no wildcards, "rest" is what follows it.
 FileRule = namedtuple("FileRule", "label action rule tool start rest")
@@ -107,6 +122,7 @@ class LinkCheck(threading.Thread):
     def __init__(self, sources, home, cwd, only=None):
         super().__init__(daemon=True)
         self.findings = []
+        self.links = []             # Every link, including harmless ones.
         self.complete = False
         self.stopped = threading.Event()
         self.rules = []
@@ -170,8 +186,10 @@ class LinkCheck(threading.Thread):
 
         if real:
             # On Linux, Claude Code applies such a block to both places.
-            if rule.action == "allow" or os.name == "nt":
-                self.report(rule, rule.start, real, rule.rest)
+            finding = self.report(
+                rule, rule.start, real, rule.rest
+            ) if rule.action == "allow" or os.name == "nt" else None
+            self.note_link(rule, rule.start, real, finding)
 
             return
 
@@ -222,8 +240,13 @@ class LinkCheck(threading.Thread):
 
                 real = real_place(path)
 
-                if real and not _inside(real, start) \
-                        and not _inside(real, real_starts[start]):
+                if not real:
+                    continue
+
+                if _inside(real, start) or _inside(real, real_starts[start]):
+                    for rule in rules:
+                        self.note_link(rule, path, real, None)
+                else:
                     self.check_link(rules, path, real)
 
             if places:
@@ -240,17 +263,27 @@ class LinkCheck(threading.Thread):
                     and rule.action == "deny":
                 continue
 
-            self.report(rule, link, real, ["**"] if real.is_dir() else [])
+            self.note_link(rule, link, real, self.report(
+                rule, link, real, ["**"] if real.is_dir() else []
+            ))
+
+    def note_link(self, rule, link, real, finding):
+        if len(self.links) < MAX_LINKS:
+            self.links.append(Link(
+                rule.label, rule.action, rule.rule, link, real,
+                result_text(finding) if finding else COVERED,
+                bool(finding and finding.serious)
+            ))
 
     def report(self, rule, link, real, rest):
-        """Add a finding, unless the real place is covered as well."""
+        """Add and return a finding, unless the real place is covered."""
 
         if self.covered(rule.action, rule.tool, real):
-            return
+            return None
 
         # A stronger rule there leaves nothing open.
         if rule.action == "ask" and self.covered("deny", rule.tool, real):
-            return
+            return None
 
         serious = rule.action != "allow"
         fix = None
@@ -279,6 +312,8 @@ class LinkCheck(threading.Thread):
 
         if finding not in self.findings:
             self.findings.append(finding)
+
+        return finding
 
 
 def _subfolders(folder):

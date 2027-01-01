@@ -52,6 +52,35 @@ CODE_OPTIONS = re.compile(
     r"-c|-e|-p|-r|/c|/k|-en?c?\w*|-comm?a?n?d?|--eval|--print|-lc", re.I
 )
 
+# The app's icon as PNG files. They are copied here from claude_icons.py in
+# the app, because this script also works without the app.
+ICONS = {
+    16: (
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAZElEQVR4nGNgAAJ5Jf"
+        "VUIL4GxP+JxCC1qQxImonViI5TGUi0GcMlDMgCF0vy/v/vagDTxBpCXQPIwdQ14NgC"
+        "t/+fDvqhYJAY/QwY+DCI29j8P//abLwYpIbqBlCclCnLTJRmZwAPC5HKEU0mJAAAAA"
+        "BJRU5ErkJggg=="
+    ),
+    32: (
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAA30lEQVR4nGNgQALySu"
+        "pyQNwJxJeB+BcQ/6cS/gU1E2S2HAM2AJRIobKl+ByTgs1yWluMjlOQg50ePscWEnIM"
+        "0Hiht+Uw3MkATRwD5YDLDLiCv8TT8//bpsr//7sawBjEBolROxoYcEkiW47sCGqHwu"
+        "B1AJ2iALcD6IVHHTB4HZAfZ/b/4Rbv/58O+uHFIDUgtVR3ADGWIzti+DlgwKNgwBPh"
+        "qAMG3AG2acH/M49P+p9/bTZFGGQGyCySHUANy5EdMagdgLVJRqco+DUoGqUD3iwf2I"
+        "7JgHfNBkXndCC75wB2REQP/qPxXgAAAABJRU5ErkJggg=="
+    ),
+    48: (
+        "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAABS0lEQVR4nO2aMQ6CMB"
+        "SGuYmJiyMHIPEEhguY4AEYvICJLi46MLno5hlYHD0Aq2dwbtxrXwKGNCUtRHjvQUm+"
+        "AQ32/8qrJH0EQcMxmy8iRaYoFEIhB0aUY0OGqCmnKXioyBEC24BMoS18QiCojYRzeL"
+        "NEWTbYodoS1gUo1ryNvP5vgx2mKxEIZASCdCUDgYJAkK4UIOD0kLpv1vJz3El5OvyA"
+        "c/gcUUAEruHrwXUwJZwE9JnXge+9QJ8C7EuokiC4iN0FqOIFsPEC2ExH4LpfyvdjJc"
+        "UzbgVcA9eiCkCAtsF1+pJwEugy86Y74QUmW0KVBNtFTBkvgI0XwGY6AvE5lWlxkdvX"
+        "rVdgDBjrrwLwg30H13GVcBIYYuZNd8ILcCkhp81dootYjGJ7nX2Dg3eLiX2TbxRtVv"
+        "aNbmYS5vBaOVFcE/aXPTQRFq/bfAF0GA+pdgh2zQAAAABJRU5ErkJggg=="
+    ),
+}
+
 # Claude must not get at its own rules, or at programs that git starts.
 OWN_SETTINGS = {".claude", ".git"}
 
@@ -885,6 +914,7 @@ class ConsentWindow:
         self.pictures = self.draw_box(False), self.draw_box(True)
         self.checked = [tk.BooleanVar(root, False) for _ in plan.changes]
         root.title("Claude asks for more access")
+        self.icons = self.show_icon()
         root.configure(bg=self.colors["window"], padx=22, pady=18)
         root.resizable(False, False)
 
@@ -918,6 +948,24 @@ class ConsentWindow:
         root.attributes("-topmost", True)
         root.lift()
         self.refuse.focus_set()
+
+    def show_icon(self):
+        """Use the app's icon instead of Tk's feather."""
+
+        if os.name == "nt":
+            # Otherwise the taskbar shows Python's icon.
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "claude-permission-manager"
+            )
+
+        images = [
+            self.tk.PhotoImage(master=self.root, data=data)
+            for data in ICONS.values()
+        ]
+        self.root.iconphoto(True, *images)
+        return images           # Tk forgets images that nobody holds.
 
     def draw_box(self, checked, size=17):
         """Draw a checkbox, because Tk's own is hard to see in the dark."""

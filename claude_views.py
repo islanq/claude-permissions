@@ -19,10 +19,10 @@ from claude_rules import (
     project_only, remove_rules
 )
 from claude_settings import (
-    ACCESS, DEFAULT, DOCS, KEY, PROJECT_ONLY, access_text, explain_setting,
-    permission_name, setting_reach, PRESETS
+    ACCESS, DEFAULT, DOCS, KEY, PERMISSIONS, PRESETS, PROJECT_ONLY,
+    access_text, explain_setting, permission_name, setting_reach
 )
-from claude_theme import primary_button
+from claude_theme import open_centered, primary_button
 
 
 # A rule prepared for display. "path" uses the operating system's style, and
@@ -63,7 +63,7 @@ def rule_text(action, described, label):
 
 
 def make_modal(window):
-    """Block the other windows once this one is visible.
+    """Show a new window over its parent, and block the other windows.
 
     Linux refuses to do this for a window that is not on screen yet.
     """
@@ -74,6 +74,7 @@ def make_modal(window):
             window.grab_set()
 
     window.bind("<Visibility>", grab)
+    open_centered(window)
 
 
 def shorten(path, limit=44):
@@ -83,6 +84,51 @@ def shorten(path, limit=44):
         return path
 
     return f"{path[:limit // 3]}…{path[-(limit - limit // 3 - 1):]}"
+
+
+def fit_column(tree, column):
+    """Make a column as wide as its longest visible text."""
+
+    indent = 20             # For each level, as ttk draws it.
+    cell_font = font.nametofont("TkDefaultFont", tree)
+    head_font = font.nametofont("TkHeadingFont", tree)
+    width = head_font.measure(tree.heading(column, "text"))
+
+    def measure(items, depth):
+        nonlocal width
+
+        for item in items:
+            if column == "#0":
+                image = tree.item(item, "image")
+                used = (
+                    cell_font.measure(tree.item(item, "text"))
+                    + indent * (depth + 1)
+                    + (int(tree.tk.call("image", "width", image[0]))
+                       if image else 0)
+                )
+            else:
+                used = cell_font.measure(str(tree.set(item, column)))
+
+            width = max(width, used)
+
+            if tree.tk.getboolean(tree.item(item, "open")):
+                measure(tree.get_children(item), depth + 1)
+
+    measure(tree.get_children(), 0)
+    tree.column(column, width=width + 16)
+
+
+def fit_clicked_column(event):
+    """Fit the column left of a double-clicked separator, as elsewhere."""
+
+    tree = event.widget
+
+    if tree.identify_region(event.x, event.y) != "separator":
+        return None
+
+    # The separator reaches a few pixels into the next column.
+    fit_column(tree, tree.identify_column(event.x - 6))
+    return "break"
 
 
 class PresetButtons(ttk.Frame):
@@ -229,7 +275,7 @@ class FolderSummary(ttk.Frame):
 
 
 class RulesView(ttk.Frame):
-    """A searchable, sortable list of rules, optionally grouped by drive."""
+    """A searchable, sortable list of rules, in groups and with filters."""
 
     COLUMNS = {
         "path": ("Location", 330),
@@ -239,15 +285,36 @@ class RulesView(ttk.Frame):
         "note": ("No effect because of", 280),
     }
 
-    def __init__(self, parent, group_title):
+    # What the list can be grouped by, and the name of a rule's group.
+    GROUPS = {
+        "Drive": lambda row: row.group,
+        "Permission": lambda row: permission_name(row.tool),
+        "Access": lambda row: row.access,
+        "Nothing": None,
+    }
+
+    # The choice that shows everything, and what a filter compares.
+    FILTERS = {
+        "tool": ("All permissions", GROUPS["Permission"]),
+        "access": ("All access", GROUPS["Access"]),
+    }
+
+    def __init__(self, parent, group_title, on_links=None):
+        """on_links() is called when the user wants to see links or not."""
+
         super().__init__(parent)
 
         self.group_title = group_title
+        self.on_links = on_links
         self.all_rows = []
         self.row_items = {}
         self.group_items = {}
-        self.collapsed = set()
+        self.collapsed = set()      # As (what it is grouped by, group).
+        self.shown_by = None        # What the list is grouped by now.
         self.filtered = False
+
+        # {(action, rule): [(link, real place, result, serious)]}
+        self.links = {}
         self.only = None
 
         # Images by permission, or None to color whole rows instead.
@@ -257,8 +324,13 @@ class RulesView(ttk.Frame):
         self.descending = False
 
         self.search = tk.StringVar()
-        self.grouped = tk.BooleanVar(value=True)
+        self.group_by = tk.StringVar(value="Drive")
+        self.filters = {name: tk.StringVar(value=everything)
+                        for name, (everything, _) in self.FILTERS.items()}
+        self.unused = tk.BooleanVar(value=False)
+        self.links_shown = tk.BooleanVar(value=False)
         self.count = tk.StringVar()
+        self.link_count = tk.StringVar()
 
         self.create_controls()
         self.create_tree()
@@ -296,12 +368,48 @@ class RulesView(ttk.Frame):
         for button in self.group_buttons:
             button.pack(side="right", padx=(5, 0))
 
+        self.create_choices()
+
+    def create_choices(self):
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(0, 8))
+        self.boxes = {}
+
+        for name, title, variable, gap in (
+            ("group", "Group by", self.group_by, 18),
+            ("tool", "Show", self.filters["tool"], 0),
+            ("access", "", self.filters["access"], 18)
+        ):
+            if title:
+                ttk.Label(bar, text=title).pack(side="left")
+
+            box = self.boxes[name] = ttk.Combobox(
+                bar, textvariable=variable, state="readonly",
+                width=16 if name == "tool" else 13
+            )
+            box.pack(side="left", padx=(6, gap))
+            box.bind("<<ComboboxSelected>>", self.choose)
+
+        self.boxes["group"].configure(values=tuple(self.GROUPS))
+
         ttk.Checkbutton(
-            bar,
-            text="Group by drive",
-            variable=self.grouped,
+            bar, text="Only rules with no effect", variable=self.unused,
             command=self.refresh
-        ).pack(side="right", padx=(0, 8))
+        ).pack(side="left")
+
+        ttk.Checkbutton(
+            bar, text="Show links and junctions", variable=self.links_shown,
+            command=self.on_links
+        ).pack(side="left", padx=(16, 0))
+
+        ttk.Label(
+            bar, textvariable=self.link_count, style="Muted.TLabel"
+        ).pack(side="left", padx=10)
+
+    def choose(self, event):
+        # Otherwise the chosen text stays selected, which looks like an error.
+        event.widget.selection_clear()
+        self.refresh()
 
     def create_tree(self):
         frame = ttk.Frame(self)
@@ -326,9 +434,15 @@ class RulesView(ttk.Frame):
             )
 
         scroll = ttk.Scrollbar(frame, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
+        across = ttk.Scrollbar(
+            frame, orient="horizontal", command=self.tree.xview
+        )
+        self.tree.configure(
+            yscrollcommand=scroll.set, xscrollcommand=across.set
+        )
 
         scroll.pack(side="right", fill="y")
+        across.pack(side="bottom", fill="x")
         self.tree.pack(fill="both", expand=True)
 
     @staticmethod
@@ -338,6 +452,20 @@ class RulesView(ttk.Frame):
 
     def set_rows(self, rows):
         self.all_rows = list(rows)
+
+        for name, (everything, value_of) in self.FILTERS.items():
+            values = sorted({value_of(row) for row in self.all_rows})
+            self.boxes[name].configure(values=(everything, *values))
+
+            if self.filters[name].get() not in values:
+                self.filters[name].set(everything)
+
+        self.refresh()
+
+    def set_links(self, links):
+        """Show these links below their rules."""
+
+        self.links = links
         self.refresh()
 
     def set_markers(self, markers):
@@ -354,14 +482,21 @@ class RulesView(ttk.Frame):
     def show_only(self, rules, description):
         """Limit the list to a set of (action, rule) pairs."""
 
-        self.search.set("")
+        self.reset_filters()
         self.only = (set(rules), description)
         self.refresh()
 
     def clear_filters(self):
+        self.reset_filters()
         self.only = None
-        self.search.set("")
         self.refresh()
+
+    def reset_filters(self):
+        self.search.set("")
+        self.unused.set(False)
+
+        for name, (everything, _) in self.FILTERS.items():
+            self.filters[name].set(everything)
 
     def focus_search(self):
         self.search_box.focus_set()
@@ -382,14 +517,20 @@ class RulesView(ttk.Frame):
         self.group_items.clear()
 
         rows = self.matching_rows()
-        self.filtered = bool(self.search.get().strip() or self.only)
+        self.filtered = bool(
+            self.search.get().strip() or self.only or self.unused.get()
+            or any(self.filters[name].get() != everything
+                   for name, (everything, _) in self.FILTERS.items())
+        )
+        self.shown_by = self.group_by.get()
+        group_of = self.GROUPS[self.shown_by]
 
-        if self.grouped.get():
-            self.add_groups(rows)
+        if group_of:
+            self.add_groups([group_of(row) for row in rows])
 
         for row in rows:
             item = self.tree.insert(
-                self.group_items.get(row.group, ""),
+                self.group_items[group_of(row)] if group_of else "",
                 "end",
                 text=row.path,
                 values=(
@@ -399,8 +540,20 @@ class RulesView(ttk.Frame):
                 image=(self.markers or {}).get(row.action, "")
             )
             self.row_items[item] = row
+            self.add_links(item, row)
 
         self.update_labels(len(rows))
+
+    def add_links(self, item, row):
+        for link, real, result, serious in self.links.get(
+            (row.action, row.rule), ()
+        ):
+            self.tree.insert(
+                item, "end", text=str(link),
+                values=("Link", result, f"Leads to {real}", ""),
+                tags=("warning" if serious else "skipped",)
+            )
+            self.tree.item(item, open=True)
 
     def remember_collapsed(self):
         # Filtering opens every group, which is not the user's choice.
@@ -409,9 +562,9 @@ class RulesView(ttk.Frame):
 
         for group, item in self.group_items.items():
             if self.is_open(item):
-                self.collapsed.discard(group)
+                self.collapsed.discard((self.shown_by, group))
             else:
-                self.collapsed.add(group)
+                self.collapsed.add((self.shown_by, group))
 
     def matching_rows(self):
         terms = self.search.get().casefold().split()
@@ -419,6 +572,15 @@ class RulesView(ttk.Frame):
 
         for row in self.all_rows:
             if self.only and (row.action, row.rule) not in self.only[0]:
+                continue
+
+            if self.unused.get() and not row.note:
+                continue
+
+            if any(
+                self.filters[name].get() not in (everything, value_of(row))
+                for name, (everything, value_of) in self.FILTERS.items()
+            ):
                 continue
 
             text = " ".join((*row, permission_name(row.tool))).casefold()
@@ -438,15 +600,22 @@ class RulesView(ttk.Frame):
 
         return sorted(rows, key=key, reverse=self.descending)
 
-    def add_groups(self, rows):
-        # Drives come first, then rules that belong to no single drive.
-        last = (ALL_DRIVES, RELATIVE, OTHER, SETTINGS_GROUP)
-        groups = [row.group for row in rows]
+    def add_groups(self, groups):
+        """Add a line for each group. groups has one name for each rule."""
+
+        # Drives come first, then rules that belong to no single drive. The
+        # strictest access comes first.
+        last = (
+            ALL_DRIVES, RELATIVE, OTHER, SETTINGS_GROUP
+        ) if self.shown_by == "Drive" else (
+            *map(ACCESS.get, RULE_TYPES), *PERMISSIONS.values()
+        )
 
         for group in sorted(
             set(groups),
             key=lambda name: (
-                last.index(name) + 1 if name in last else 0, name
+                last.index(name) + 1 if name in last
+                else 0 if self.shown_by == "Drive" else len(last) + 1, name
             )
         ):
             total = count_of(groups.count(group), "rule")
@@ -454,10 +623,14 @@ class RulesView(ttk.Frame):
             self.group_items[group] = self.tree.insert(
                 "",
                 "end",
-                text=f"{self.group_title(group)}   ({total})",
-                open=self.filtered or group not in self.collapsed,
+                text=f"{self.title_of(group)}   ({total})",
+                open=self.filtered
+                or (self.shown_by, group) not in self.collapsed,
                 tags=("group",)
             )
+
+    def title_of(self, group):
+        return self.group_title(group) if self.shown_by == "Drive" else group
 
     def update_labels(self, shown):
         for name, (title, _) in self.COLUMNS.items():
@@ -479,7 +652,7 @@ class RulesView(ttk.Frame):
 
         for button in self.group_buttons:
             button.state(
-                ["!disabled" if self.grouped.get() else "disabled"]
+                ["!disabled" if self.group_items else "disabled"]
             )
 
     def visible_groups(self):
@@ -490,25 +663,32 @@ class RulesView(ttk.Frame):
             for group, item in self.group_items.items()
         ]
 
+    def rules_in(self, item):
+        """Return the lines of rules for a group or a rule. Links have none."""
+
+        if item in self.row_items:
+            return [item]
+
+        return [
+            child for child in self.tree.get_children(item)
+            if child in self.row_items
+        ]
+
     def visible_rows(self):
         """Return the listed rows in display order, open or collapsed."""
 
-        items = []
-
-        for item in self.tree.get_children():
-            items.extend(self.tree.get_children(item) or [item])
-
-        return [self.row_items[item] for item in items]
+        return [
+            self.row_items[line] for item in self.tree.get_children()
+            for line in self.rules_in(item)
+        ]
 
     def selected_rows(self):
-        """Return the selected rows. A drive stands for its listed rules."""
+        """Return the selected rows. A group stands for its listed rules."""
 
-        items = []
-
-        for item in self.tree.selection():
-            items.extend(self.tree.get_children(item) or [item])
-
-        return [self.row_items[item] for item in dict.fromkeys(items)]
+        return [self.row_items[line] for line in dict.fromkeys(
+            line for item in self.tree.selection()
+            for line in self.rules_in(item)
+        )]
 
 
 # Row colors by the first list that has the rule after saving.
@@ -1153,6 +1333,17 @@ class ReviewDialog(tk.Toplevel):
             "disabled" if self.pending == self.requested else "!disabled"
         ])
         self.start_link_check(result)
+        self.update_caution()
+
+    def update_caution(self):
+        """Make the save button yellow while there is something to check."""
+
+        check = self.link_check
+        self.save_button.set_caution(bool(
+            self.conflicts or self.blocked
+            or check and not check.is_alive()
+            and any(item.serious for item in check.findings)
+        ))
 
     def start_link_check(self, result):
         """Look for links around the new rules, without a wait."""
@@ -1179,6 +1370,7 @@ class ReviewDialog(tk.Toplevel):
             self.announce_links()
 
     def announce_links(self):
+        self.update_caution()
         found = self.link_check.findings
 
         if not found and self.link_check.complete:
@@ -1200,7 +1392,8 @@ class ReviewDialog(tk.Toplevel):
                        else "lead to other places."))
 
         self.link_label.configure(
-            text=text, style="Ask.TLabel" if serious else "Muted.TLabel"
+            text=text,
+            style="Caution.TLabel" if serious else "Muted.TLabel"
         )
 
         if found:
