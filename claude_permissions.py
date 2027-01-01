@@ -253,6 +253,7 @@ class PermissionManager(tk.Tk):
         self.permission_map = None
         self.map_location = ""
         self.map_focus = ""
+        self.map_places_item = ""
         self.project_item = ""
 
         # Tree rows whose checkbox is on.
@@ -977,6 +978,7 @@ class PermissionManager(tk.Tk):
         self.statuses = None
         self.map_location = ""
         self.map_focus = ""
+        self.map_places_item = ""
         self.project_item = ""
         self.checked.clear()
         self.manual_root = None
@@ -997,9 +999,9 @@ class PermissionManager(tk.Tk):
         self.populate_folder(self.project_item)
 
     def insert_path(self, parent, path, label, index="end", linked=False,
-                    **options):
+                    folder=None, **options):
         place = TreePlace(
-            self.is_folder(path),
+            self.is_folder(path) if folder is None else folder,
             linked,
             real_place(path) if linked else None,
             options.get("tags", ())
@@ -1354,12 +1356,14 @@ class PermissionManager(tk.Tk):
         if self.permission_map is None:
             self.permission_map = PermissionMap(
                 self.map_tab, self.open_map_folder, self.focus_map_item,
-                self.explain_map_item,
+                self.explain_map_item, self.choose_map_folder,
+                self.open_map_path, self.open_map_parent,
                 lambda item, rules: self.show_related_rules(self.paths[item], rules)
             )
             self.permission_map.pack(fill="both", expand=True)
             claude_theme.style_widgets(self.permission_map, self.palette)
 
+        self.permission_map.set_locations(self.browse_places())
         focus = self.tree.focus()
         if focus != self.map_focus:
             folder = self.map_folder_for(focus)
@@ -1368,28 +1372,71 @@ class PermissionManager(tk.Tk):
         if not self.map_location:
             self.map_location = self.project_item
         self.map_focus = focus
-        self.refresh_permission_map()
+        if self.map_location:
+            self.open_map_folder(self.map_location)
+        else:
+            self.refresh_permission_map()
+
+    def choose_map_folder(self):
+        folder = filedialog.askdirectory(
+            parent=self, title="Choose a folder to map",
+            initialdir=str(self.paths.get(
+                self.map_location, self.project or Path.home()
+            )),
+            mustexist=True
+        )
+        if folder:
+            try:
+                path = Path(folder).resolve()
+            except (OSError, RuntimeError) as error:
+                messagebox.showerror("Cannot open folder", str(error), parent=self)
+                return
+            self.open_map_path(path)
+
+    def open_map_path(self, path):
+        """Show one folder, reusing its Explorer row when it exists."""
+
+        for item, current in self.paths.items():
+            if current == path and self.map_folder_for(item) == item:
+                self.open_map_folder(item)
+                return
+
+        if not self.map_places_item:
+            self.map_places_item = self.tree.insert(
+                "", "end", text="Folders opened in Permission map", open=True
+            )
+        item = self.insert_path(
+            self.map_places_item, path, str(path), folder=True, tags=("drive",)
+        )
+        self.tree.insert(item, "end", text="Loading...")
+        self.open_map_folder(item)
+
+    def open_map_parent(self):
+        item = self.map_location
+        if item:
+            parent = self.tree.parent(item)
+            path = self.paths[item]
+            if parent in self.paths:
+                self.open_map_folder(parent)
+            elif path != path.parent:
+                self.open_map_path(path.parent)
 
     def refresh_permission_map(self):
         if self.permission_map is None or self.tabs.select() != str(self.map_tab):
             return
 
         item = self.map_location
-        trail = []
-        ancestor = item
-        while ancestor in self.paths:
-            trail.append((ancestor, self.paths[ancestor]))
-            ancestor = self.tree.parent(ancestor)
-
         children = self.tree.get_children(item) if item else ()
         rows = [
-            MapRow(child, self.tree.item(child, "text"), self.path_statuses[child],
-                   self.places[child].folder and not self.places[child].linked)
+            MapRow(
+                child, self.paths[child].name, self.path_statuses[child],
+                "link" if self.places[child].linked else
+                "folder" if self.places[child].folder else "file"
+            )
             for child in children if child in self.places
         ]
-        listing = self.folder_listings.get(item, "unopened") if trail else None
         self.permission_map.show(
-            item, trail[::-1], rows, listing,
+            item, self.paths.get(item), rows, self.folder_listings.get(item),
             [source.label for source in self.status_sources], self.status_problems
         )
 
@@ -1434,7 +1481,7 @@ class PermissionManager(tk.Tk):
                 elif match:
                     lines.append(f"{match.rule} ({match.label} settings)")
                 elif decision == "default":
-                    lines.append("Claude's permission mode decides.")
+                    lines.append("No saved rule matches this item.")
                 if tool in result.link_tools:
                     lines.append("The link target limits this decision.")
 

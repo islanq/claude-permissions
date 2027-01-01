@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest import mock
 
-from claude_permission_map import ITEMS_PER_PAGE
+from claude_permission_map import ITEMS_PER_PAGE, decision_color
 from claude_rules import absolute_location
 from tests.helpers import AppTestCase
 
@@ -62,20 +62,55 @@ class PermissionMapTests(AppTestCase):
         self.assertEqual([row.name for row in view.rows], ["deep"])
         self.assertEqual(view.coverage.get(), "1 loaded item.")
         self.assertNotIn(child / "file.txt", app.paths.values())
-        view.breadcrumbs.invoke(0)
+        view.up.invoke()
         self.assertEqual(view.folder, app.project_item)
         self.assertEqual([row.name for row in view.rows], ["src"])
 
-    def test_global_folder_is_unopened_until_explicitly_loaded(self):
+    def test_focused_global_folder_loads_as_soon_as_the_map_opens(self):
         app = self.open_app(project=False)
         drive = app.tree.get_children(app.tree.get_children()[0])[0]
         app.tree.focus(drive)
-        with mock.patch.object(Path, "iterdir", side_effect=PermissionError):
+        with mock.patch.object(Path, "iterdir", autospec=True,
+                               side_effect=PermissionError) as listing:
             view = self.open_map(app)
-            self.assertIn("have not been loaded", view.coverage.get())
-            view.load.invoke()
+        listing.assert_called_once_with(app.paths[drive])
         self.assertIn("could not be read", view.coverage.get())
         self.assertFalse(view.rows)
+
+    def test_choose_folder_opens_it_without_leaving_the_map(self):
+        chosen = self.home / "documents"
+        child = chosen / "reports"
+        child.mkdir(parents=True)
+        (child / "summary.txt").touch()
+        app = self.open_app(project=False)
+        with mock.patch.object(Path, "iterdir") as listing:
+            view = self.open_map(app)
+        listing.assert_not_called()
+        self.assertTrue(view.start.winfo_manager())
+
+        with mock.patch("tkinter.filedialog.askdirectory",
+                        return_value=str(chosen)):
+            view.start_choose.invoke()
+
+        self.assertEqual(app.tabs.select(), str(app.map_tab))
+        self.assertEqual(view.path, chosen)
+        self.assertFalse(view.start.winfo_manager())
+        self.assertEqual([row.name for row in view.rows], ["reports"])
+        self.assertNotIn(child / "summary.txt", app.paths.values())
+        self.assertFalse(app.checked)
+        view.select_tile(self.find_item(app, child))
+        view.open_explorer()
+        self.assertEqual(app.paths[app.tree.focus()], child)
+        self.assertFalse(app.checked)
+
+    def test_starting_location_loads_directly_from_the_map(self):
+        (self.home / "example.txt").touch()
+        app = self.open_app(project=False)
+        view = self.open_map(app)
+        view.start_shortcut.invoke()
+
+        self.assertEqual(view.path, self.home)
+        self.assertEqual([row.name for row in view.rows], ["example.txt"])
 
     def test_partial_listing_keeps_loaded_items_and_marks_coverage(self):
         folder = self.project / "src"
@@ -130,7 +165,7 @@ class PermissionMapTests(AppTestCase):
         view = self.open_map(app)
         item = self.find_item(app, file)
 
-        self.assertEqual(view.items.set(item, "decision"), "No matching rule")
+        self.assertEqual(view.items.set(item, "decision"), "Uses permission mode")
         shared.write_text("invalid", encoding="utf-8")
         app.reload_settings()
         self.assertIn("Incomplete settings", view.sources.get())
@@ -153,7 +188,7 @@ class PermissionMapTests(AppTestCase):
         view.next.invoke()
         self.assertEqual(len(view.items.get_children()), 2)
         self.assertEqual(len(view.tiles.rows), 2)
-        self.assertIn(str(ITEMS_PER_PAGE + 2), view.counts.get())
+        self.assertIn(str(ITEMS_PER_PAGE + 2), view.range_text.get())
         self.assertTrue(view.next.instate(["disabled"]))
 
     def test_canvas_renders_and_recolors_at_the_minimum_window_size(self):
@@ -165,7 +200,6 @@ class PermissionMapTests(AppTestCase):
         app.update()
 
         self.assertEqual(len(view.tiles.drawn_items), 1)
-        self.assertGreater(view.items.winfo_height(), 25)
         self.assertEqual(view.bar.winfo_width(), view.tiles.winfo_width())
         for mode in ("Light", "Dark"):
             app.theme.set(mode)
@@ -174,3 +208,18 @@ class PermissionMapTests(AppTestCase):
             self.assertEqual(
                 view.tiles.cget("background"), app.palette["window"]
             )
+            tile = view.tiles.find_withtag("tile0")[0]
+            self.assertEqual(
+                view.tiles.itemcget(tile, "outline"),
+                decision_color(app.palette, "default")
+            )
+            self.assertNotEqual(
+                view.tiles.itemcget(tile, "fill"), app.palette["field"]
+            )
+            self.assertIn("permission mode", view.counts.get())
+        view.view.set("List")
+        view.select_view()
+        app.update()
+        self.assertTrue(view.items.winfo_ismapped())
+        self.assertGreater(view.items.winfo_height(), 60)
+        self.assertFalse(view.tiles.winfo_ismapped())
